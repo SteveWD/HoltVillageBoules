@@ -659,11 +659,11 @@ Execute these phases in order. Do not advance to the next phase until all accept
 - [x] **Done when:** All unit tests pass (`npm test`) covering every edge case including Round 1→Final progression, `BYE`s, and downstream blocking.
 
 ### Phase 3 — Authentication, Sessions, RBAC & Bootstrap Script
-- [ ] Implement Web Crypto HMAC-pepper + PBKDF2-SHA256 (`50,000` iterations for Free-Tier 10 ms CPU safety) and SHA-256 session token hashing in `src/worker/auth/crypto.ts`.
-- [ ] Implement auth/session/RBAC/CSRF/rate-limit middleware in `src/worker/auth/middleware.ts` (storing rate-limit counters in D1 or DO, not KV).
-- [ ] Implement `/api/auth/*` routes (`login`, `logout`, `me`, `change-password`) and `/api/admin/users*` routes.
-- [ ] Create `scripts/seed-admin.ts` to seed the initial tournament skeleton (63 matches) and first `super_admin` securely without hardcoded credentials in git.
-- [ ] **Done when:** Auth & RBAC unit/integration tests pass; login/logout/role-isolation/account-disable work end-to-end.
+- [x] Implement Web Crypto HMAC-pepper + PBKDF2-SHA256 (`50,000` iterations for Free-Tier 10 ms CPU safety) and SHA-256 session token hashing in `src/worker/auth/crypto.ts`.
+- [x] Implement auth/session/RBAC/CSRF/rate-limit middleware in `src/worker/auth/middleware.ts` (storing rate-limit counters in D1 or DO, not KV).
+- [x] Implement `/api/auth/*` routes (`login`, `logout`, `me`, `change-password`) and `/api/admin/users*` routes.
+- [x] Create `scripts/seed-admin.ts` to seed the initial tournament skeleton (63 matches) and first `super_admin` securely without hardcoded credentials in git.
+- [x] **Done when:** Auth & RBAC unit/integration tests pass; login/logout/role-isolation/account-disable work end-to-end.
 
 ### Phase 4 — Authoritative Write APIs, Durable Object Hub & Fallback Read Path
 - [ ] Resolve Phase 2 shared-module review follow-ups before wiring D1 writes:

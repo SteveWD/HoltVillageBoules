@@ -1,10 +1,31 @@
 import { Hono } from "hono";
 import type { WorkerEnv } from "./env";
 import { TournamentHub } from "./durable-objects/tournament-hub";
+import { csrfProtection, type AppEnv } from "./auth/middleware";
+import { authRoutes } from "./routes/auth";
+import { adminRoutes } from "./routes/admin";
 
 export { TournamentHub };
 
-const app = new Hono<{ Bindings: WorkerEnv }>();
+const app = new Hono<AppEnv>();
+
+app.onError((err, c) => {
+  const message = err instanceof Error ? err.message : String(err);
+  console.error(
+    JSON.stringify({
+      message: "unhandled worker error",
+      path: new URL(c.req.url).pathname,
+      method: c.req.method,
+      error: message,
+    }),
+  );
+  return c.json(
+    { error: "Internal server error", code: "INTERNAL_ERROR" },
+    500,
+  );
+});
+
+app.use("/api/*", csrfProtection);
 
 app.get("/api/health", async (c) => {
   const components: {
@@ -68,9 +89,12 @@ app.get("/api/health", async (c) => {
   );
 });
 
+app.route("/api/auth", authRoutes);
+app.route("/api/admin", adminRoutes);
+
 app.notFound((c) => {
   if (c.req.path.startsWith("/api/")) {
-    return c.json({ error: "Not found" }, 404);
+    return c.json({ error: "Not found", code: "NOT_FOUND" }, 404);
   }
   return c.env.ASSETS.fetch(c.req.raw);
 });
