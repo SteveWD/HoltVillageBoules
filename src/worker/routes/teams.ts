@@ -442,6 +442,11 @@ teamRoutes.post("/swap", async (c) => {
 
     statements.push(
       c.env.DB.prepare(
+        `UPDATE teams
+         SET version = CASE WHEN version = ? THEN version ELSE NULL END
+         WHERE tournament_id = ? AND id = ?`,
+      ).bind(toDelete.version, bracket.tournament.id, toDelete.id),
+      c.env.DB.prepare(
         `DELETE FROM teams WHERE tournament_id = ? AND id = ?`,
       ).bind(bracket.tournament.id, toDelete.id),
       c.env.DB.prepare(

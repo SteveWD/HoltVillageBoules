@@ -1,3 +1,7 @@
+import {
+  createExecutionContext,
+  waitOnExecutionContext,
+} from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import type {
@@ -7,7 +11,15 @@ import type {
   PublicSnapshot,
   TournamentBackup,
 } from "../../src/shared/types";
-import { SEED_USERS, apiRequest, loginAs, seedTestDatabase } from "./helpers";
+import type { WorkerEnv } from "../../src/worker/env";
+import worker from "../../src/worker/index";
+import {
+  SEED_USERS,
+  TEST_BASE_URL,
+  apiRequest,
+  loginAs,
+  seedTestDatabase,
+} from "./helpers";
 
 describe("Authoritative Writes, Optimistic Concurrency, Idempotency & Super Admin Ops", () => {
   let superCookie: string;
@@ -107,6 +119,90 @@ describe("Authoritative Writes, Optimistic Concurrency, Idempotency & Super Admi
       cookie: teamCookie,
     });
     expect(delRes.status).toBe(200);
+  });
+
+  it("prevents silent lost updates when a team rename commits between swap's read and batch write", async () => {
+    const addA = await apiRequest("/api/teams", {
+      method: "POST",
+      cookie: teamCookie,
+      body: { name: "Swap Race Alpha", slotNumber: 7 },
+    });
+    expect(addA.status).toBe(201);
+    const teamA = ((await addA.json()) as { team: AdminTeam }).team;
+
+    const addB = await apiRequest("/api/teams", {
+      method: "POST",
+      cookie: teamCookie,
+      body: { name: "Swap Race Beta", slotNumber: 8 },
+    });
+    expect(addB.status).toBe(201);
+    const teamB = ((await addB.json()) as { team: AdminTeam }).team;
+
+    // Deterministically interleave a concurrent PATCH rename on `teamB` (which is `toDelete`
+    // in `POST /api/teams/swap`) right AFTER swap's `loadBracketContext` read and BEFORE its
+    // atomic `DB.batch()` write.
+    let batchCalls = 0;
+    let interleavedRenameStatus: number | null = null;
+    const realDb = env.DB;
+    const interleavedDb = new Proxy(realDb, {
+      get(target, prop, receiver) {
+        if (prop === "batch") {
+          return async (statements: D1PreparedStatement[]) => {
+            batchCalls += 1;
+            // Call #1 is `loadBracketContext`; Call #2 is swap's write batch.
+            if (batchCalls === 2) {
+              const patchRes = await apiRequest(`/api/teams/${teamB.id}`, {
+                method: "PATCH",
+                cookie: teamCookie,
+                body: {
+                  name: "Swap Race Beta Renamed",
+                  expectedVersion: teamB.version,
+                },
+              });
+              interleavedRenameStatus = patchRes.status;
+            }
+            return target.batch(statements);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+
+    const racingEnv = {
+      ...(env as WorkerEnv),
+      DB: interleavedDb,
+    } as WorkerEnv;
+
+    const ctx = createExecutionContext();
+    const swapRes = await worker.fetch(
+      new Request(`${TEST_BASE_URL}/api/teams/swap`, {
+        method: "POST",
+        headers: {
+          Origin: TEST_BASE_URL,
+          "Content-Type": "application/json",
+          Cookie: superCookie,
+        },
+        body: JSON.stringify({ slotA: 7, slotB: 8 }),
+      }),
+      racingEnv,
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+
+    expect(interleavedRenameStatus).toBe(200);
+    expect(swapRes.status).toBe(409);
+    expect(((await swapRes.json()) as { code: string }).code).toBe(
+      "VERSION_CONFLICT",
+    );
+
+    // Rename MUST be preserved and slots MUST remain untouched (batch rolled back cleanly)
+    const snap = await getSnapshot();
+    const persistedA = snap.teams.find((t) => t.id === teamA.id)!;
+    const persistedB = snap.teams.find((t) => t.id === teamB.id)!;
+    expect(persistedB.name).toBe("Swap Race Beta Renamed");
+    expect(persistedB.slotNumber).toBe(8);
+    expect(persistedA.slotNumber).toBe(7);
   });
 
   it("enforces optimistic concurrency (1 succeeds 200, 1 fails 409) and Idempotency-Key replays", async () => {

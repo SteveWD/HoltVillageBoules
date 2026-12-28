@@ -34,14 +34,13 @@ app.use("/api/*", csrfProtection);
 app.get("/api/health", async (c) => {
   const components: {
     worker: "ok";
-    d1: { status: "ok" | "error"; revision?: number | null; error?: string };
+    d1: { status: "ok" | "error"; revision?: number | null };
     durableObject: {
       status: "ok" | "error";
       revision?: number | null;
       connectedClients?: number;
-      error?: string;
     };
-    kv: { status: "ok" | "error"; hasSnapshot?: boolean; error?: string };
+    kv: { status: "ok" | "error"; hasSnapshot?: boolean };
   } = {
     worker: "ok",
     d1: { status: "ok", revision: null },
@@ -56,7 +55,7 @@ app.get("/api/health", async (c) => {
     components.d1.revision = row?.revision ?? null;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    components.d1 = { status: "error", error: message };
+    components.d1 = { status: "error" };
     console.error(
       JSON.stringify({ message: "health check D1 failed", error: message }),
     );
@@ -69,7 +68,7 @@ app.get("/api/health", async (c) => {
     components.durableObject.connectedClients = pong.connectedClients;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    components.durableObject = { status: "error", error: message };
+    components.durableObject = { status: "error" };
     console.error(
       JSON.stringify({ message: "health check DO failed", error: message }),
     );
@@ -80,7 +79,7 @@ app.get("/api/health", async (c) => {
     components.kv.hasSnapshot = kvSnapshot !== null;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    components.kv = { status: "error", error: message };
+    components.kv = { status: "error" };
     console.error(
       JSON.stringify({ message: "health check KV failed", error: message }),
     );

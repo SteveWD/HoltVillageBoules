@@ -342,21 +342,27 @@ function initializeContinueOfflineTab_(sheet) {
       row +
       '),ISBLANK(F' +
       row +
-      ')),IF(D' +
+      ')),IF(AND(D' +
       row +
-      '="",IF(G' +
+      '<>"",OR(G' +
       row +
-      '="","",G' +
+      '="BYE",LEFT(G' +
       row +
-      '),IF(LEFT(G' +
+      ',5)="BYE #")),D' +
       row +
-      ',3)="BYE",D' +
+      ',IF(AND(G' +
       row +
-      ',IF(LEFT(D' +
+      '<>"",OR(D' +
       row +
-      ',3)="BYE",G' +
+      '="BYE",LEFT(D' +
       row +
-      ',""))),IF(E' +
+      ',5)="BYE #")),G' +
+      row +
+      ',"")),IF(OR(ISBLANK(E' +
+      row +
+      '),ISBLANK(F' +
+      row +
+      ')),"",IF(E' +
       row +
       '>F' +
       row +
@@ -368,7 +374,7 @@ function initializeContinueOfflineTab_(sheet) {
       row +
       ',G' +
       row +
-      ',"TIE")))';
+      ',"TIE"))))';
 
     // Rounds 2..6 (match numbers 33..63) reference their two child match winners in column H
     var teamAFormula = "";
