@@ -5,6 +5,7 @@
     "name": "holt-village-boules",
     "repository": "SteveWD/HoltVillageBoules",
     "productionBranch": "main",
+    "deploymentMode": "manual",
     "tier": "Cloudflare Free Tier ($0/year)",
     "wranglerConfig": "wrangler.jsonc"
   },
@@ -50,7 +51,12 @@
   },
   "workersBuilds": {
     "product": "Cloudflare Workers Builds (NOT legacy Cloudflare Pages)",
+    "deploymentMode": "manual (preferred to prevent unintended releases before/during tournament day)",
     "dashboardPath": "Compute (Workers) -> Workers & Pages -> Create -> Continue with GitHub",
+    "manualDeployOptions": {
+      "dashboard": "Compute (Workers) -> Workers & Pages -> holt-village-boules -> Deployments / Builds -> trigger deployment manually",
+      "localCli": "npm run build && npm run deploy:production"
+    },
     "fields": {
       "projectName": "holt-village-boules",
       "productionBranch": "main",
@@ -61,8 +67,8 @@
     "notes": [
       "Project name MUST match the \"name\" field in wrangler.jsonc exactly or deployment will fail.",
       "deploy:production runs: npx wrangler d1 migrations apply holt-village-boules-db --remote && npx wrangler deploy",
-      "Leave previewCommand blank (or default npx wrangler versions upload) and NEVER set it to npm run deploy:production so non-production branches cannot migrate or mutate production D1.",
-      "Production branch defaults to the repository default branch (main) and can be adjusted later under Settings -> Build -> Branch control."
+      "Manual deployment is preferred so pushes to GitHub never unexpectedly alter the live tournament site.",
+      "Leave previewCommand blank and NEVER set it to npm run deploy:production so non-production branches cannot migrate or mutate production D1."
     ]
   },
   "secrets": [
@@ -126,12 +132,16 @@
     },
     {
       "step": 4,
-      "title": "Connect GitHub via Cloudflare Workers Builds and run initial deploy",
+      "title": "Connect GitHub via Cloudflare Workers Builds (or deploy manually via CLI)",
       "dashboardSteps": [
         "Go to Compute (Workers) -> Workers & Pages -> Create -> Continue with GitHub.",
         "Select repository SteveWD/HoltVillageBoules.",
         "Set Project name = holt-village-boules, Build command = npm run build, Deploy command = npm run deploy:production, and leave Preview command blank.",
-        "Click Save and Deploy. This applies all remote D1 migrations, provisions TournamentHub, and publishes the Worker."
+        "Click Save and Deploy. This applies all remote D1 migrations, provisions TournamentHub, and publishes the Worker.",
+        "For subsequent releases, trigger deployments manually in the Cloudflare Dashboard or run `npm run build && npm run deploy:production` locally."
+      ],
+      "alternativeCliCommands": [
+        "npm run build && npm run deploy:production"
       ]
     },
     {

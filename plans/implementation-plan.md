@@ -272,9 +272,9 @@ HoltVillageBoules/
 
 > **Implementation Note:** Setting `"run_worker_first": ["/api/*"]` ensures static assets are served directly at Cloudflare's edge (zero Worker invocations for HTML/JS/CSS) while `/api/*` routes execute in the Worker.
 
-### 3.4 GitHub Auto-Deploy via Cloudflare Workers Builds
+### 3.4 Deployment via Cloudflare Workers Builds (Manual Releases Preferred)
 
-This repository deploys automatically on every push to `main` using **Cloudflare Workers Builds** (Cloudflare's native GitHub integration for Workers — **not** legacy Cloudflare Pages, since Durable Objects require Workers). Workers Builds includes 3,000 free build minutes/month on the Free Tier.
+This repository deploys via **Cloudflare Workers Builds** (Cloudflare's native GitHub integration for Workers — **not** legacy Cloudflare Pages, since Durable Objects require Workers) using **manual deployments** so pushes to GitHub never unexpectedly alter the live tournament site. See `docs/cloudflare-deployment.json` for the complete account-migration runbook.
 
 - **Required `package.json` scripts:**
   ```json
@@ -290,15 +290,16 @@ This repository deploys automatically on every push to `main` using **Cloudflare
 - **One-Time Cloudflare Dashboard Setup:**
   1. Provision D1 database `holt-village-boules-db` and KV namespace `SNAPSHOT_KV` in Cloudflare, and commit their IDs into `wrangler.jsonc`. *(Do not manually create the Durable Object — `wrangler deploy` creates `TournamentHub` automatically from `wrangler.jsonc`.)*
   2. In Cloudflare Dashboard go to **Workers & Pages → Create → Continue with GitHub** and link `SteveWD/HoltVillageBoules`:
-     - **Production branch:** `main`
+     - **Project name:** `holt-village-boules` *(must match `"name"` in `wrangler.jsonc`)*
      - **Build command:** `npm run build`
      - **Deploy command:** `npm run deploy:production` *(runs D1 remote migrations automatically before deploying the Worker + Static Assets + Durable Object atomically)*
+     - **Preview command:** *(leave blank — never run `deploy:production` on non-production branches)*
   3. Under the Worker's **Settings → Variables and Secrets**, add:
      - `PASSWORD_PEPPER` *(required — random 32+ char secret)*
      - `SHEETS_WEBHOOK_URL` *(optional — Google Apps Script Web App URL)*
      - `SHEETS_SYNC_SECRET` *(optional — shared secret matching `scripts/google-sheets-sync.gs`)*
-  4. Run the one-time initial seed (`scripts/seed-admin.ts` → execute SQL via `wrangler d1 execute --remote` or Cloudflare's D1 web console) to create the 63-match skeleton and first `super_admin` user.
-- **Ongoing Deploys:** Every push to `main` automatically builds, runs pending D1 migrations, and deploys frontend + API + Durable Object atomically in ~30–60 seconds, with 1-click rollback in the Cloudflare Dashboard (or `npx wrangler rollback`).
+  4. Run the one-time initial seed (`npm run seed:admin -- --execute-remote`) to create the 63-match skeleton and first `super_admin` user.
+- **Ongoing Deploys (Manual):** Trigger deployments manually in the Cloudflare Dashboard (under **Builds / Deployments**) or run `npm run build && npm run deploy:production` locally, with 1-click rollback in the Cloudflare Dashboard (or `npx wrangler rollback`).
 
 ---
 
