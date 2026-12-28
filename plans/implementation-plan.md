@@ -685,6 +685,11 @@ Execute these phases in order. Do not advance to the next phase until all accept
 - [x] Build `useTournamentLive` hook: WebSocket connection with auto-reconnect, thrifty 30 s `ETag` polling fallback (paused when `document.hidden === true`), `localStorage` persistence, and strict monotonic `revision` guard.
 - [x] Build outdoor-readable UI: `Header` (with `Live`/`Reconnecting`/`Offline` indicator), `PublicRoundView` (default on mobile, round tabs, instant Team Search, match cards with update highlight), and `PublicBracketView` (interactive 64-team knockout tree with team-path highlighting).
 - [x] Add minimal Service Worker (`src/client/sw.ts`) for offline app-shell caching.
+- [ ] Resolve Phase 5 review issues before tournament use:
+  - **Issue #1 (`src/client/sw.ts` first-visit offline reload):** In the `install` handler, fetch `/` HTML, extract its `/assets/...` `<script>` and `<link>` URLs, and pre-cache them alongside `/` so a spectator who visits once and immediately loses signal can still reload offline without a blank screen; also add a `.catch` fallback in the `/assets/` fetch handler.
+  - **Issue #2 (`src/client/components/PublicBracketView.tsx` scroll jump on live updates/zoom):** Change the team-highlight auto-scroll `useEffect` so it triggers only when `highlightedTeamId` changes (reading `snapshot.matches` and `zoom` via refs), preventing live score arrivals or zoom clicks from snapping the user back to Round 1.
+  - **Minor (`src/client/hooks/useTournamentLive.ts` mobile wake-up):** In `handleVisibilityChange`, when returning to visible while online, send an immediate `"ping"` (zero DO cost) and trigger a lightweight `If-None-Match` HTTP check even if `ws.readyState === WebSocket.OPEN`, catching half-open dead mobile sockets immediately after phone sleep.
+  - **Minor (`src/client/components/PublicBracketView.tsx` card height):** Bump `CARD_HEIGHT` from `76` to `78` so inner rows (`22 + 1 + 26 + 1 + 26 = 76px`) aren't clipped by the card's `2px` outer border.
 - [x] **Done when:** Public UI renders cleanly on mobile (375px) and desktop (1440px), updates in real time without refresh, and stays readable when network is throttled/offline.
 
 ### Phase 6 — Admin Frontend (Team Admin, Score Admin, Super Admin)
