@@ -13,3 +13,13 @@ createRoot(rootEl).render(
     <App />
   </StrictMode>,
 );
+
+if (import.meta.env.PROD && "serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker
+      .register("/sw.js", { scope: "/" })
+      .catch(() => {
+        // Offline app-shell caching is progressive enhancement; ignore registration errors
+      });
+  });
+}

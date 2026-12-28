@@ -682,10 +682,10 @@ Execute these phases in order. Do not advance to the next phase until all accept
 - [x] **Done when:** All `tests/integration/` suites (RBAC matrix, concurrency 409, idempotency, DO→D1→KV resilience, CSV export & sanitization, webhook failure isolation, privacy leak check) pass.
 
 ### Phase 5 — Public Frontend (Mobile-First + Full 64-Team Bracket + Offline Resilience)
-- [ ] Build `useTournamentLive` hook: WebSocket connection with auto-reconnect, thrifty 30 s `ETag` polling fallback (paused when `document.hidden === true`), `localStorage` persistence, and strict monotonic `revision` guard.
-- [ ] Build outdoor-readable UI: `Header` (with `Live`/`Reconnecting`/`Offline` indicator), `PublicRoundView` (default on mobile, round tabs, instant Team Search, match cards with update highlight), and `PublicBracketView` (interactive 64-team knockout tree with team-path highlighting).
-- [ ] Add minimal Service Worker (`src/client/sw.ts`) for offline app-shell caching.
-- [ ] **Done when:** Public UI renders cleanly on mobile (375px) and desktop (1440px), updates in real time without refresh, and stays readable when network is throttled/offline.
+- [x] Build `useTournamentLive` hook: WebSocket connection with auto-reconnect, thrifty 30 s `ETag` polling fallback (paused when `document.hidden === true`), `localStorage` persistence, and strict monotonic `revision` guard.
+- [x] Build outdoor-readable UI: `Header` (with `Live`/`Reconnecting`/`Offline` indicator), `PublicRoundView` (default on mobile, round tabs, instant Team Search, match cards with update highlight), and `PublicBracketView` (interactive 64-team knockout tree with team-path highlighting).
+- [x] Add minimal Service Worker (`src/client/sw.ts`) for offline app-shell caching.
+- [x] **Done when:** Public UI renders cleanly on mobile (375px) and desktop (1440px), updates in real time without refresh, and stays readable when network is throttled/offline.
 
 ### Phase 6 — Admin Frontend (Team Admin, Score Admin, Super Admin)
 - [ ] Build `useAuth` hook and `LoginModal` / `/admin` route with role-scoped navigation.

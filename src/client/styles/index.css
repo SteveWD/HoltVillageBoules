@@ -1,1 +1,44 @@
 @import "tailwindcss";
+
+@layer base {
+  :root {
+    --hvb-surface: #fafaf9;
+    --hvb-card: #ffffff;
+    --hvb-ink: #0f172a;
+    --hvb-green: #065f46;
+    --hvb-green-strong: #064e3b;
+  }
+
+  html {
+    background-color: var(--hvb-surface);
+    color: var(--hvb-ink);
+  }
+}
+
+@keyframes hvb-match-flash {
+  0% {
+    box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.55);
+    background-color: #ecfdf5;
+  }
+  70% {
+    box-shadow: 0 0 0 2px rgba(5, 150, 105, 0.25);
+    background-color: #f0fdf4;
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(5, 150, 105, 0);
+    background-color: #ffffff;
+  }
+}
+
+.hvb-match-updated {
+  animation: hvb-match-flash 4s ease-out;
+}
+
+/* Hide scrollbars on horizontal round pill bar while keeping touch scroll smooth */
+.hvb-no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.hvb-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
