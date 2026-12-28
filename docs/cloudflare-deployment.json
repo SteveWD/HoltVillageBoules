@@ -1,0 +1,202 @@
+{
+  "schemaVersion": 1,
+  "description": "Repeatable Cloudflare Workers Builds deployment guide for migrating or redeploying Holt Village Boules to a new Cloudflare account on the Free Tier.",
+  "application": {
+    "name": "holt-village-boules",
+    "repository": "SteveWD/HoltVillageBoules",
+    "productionBranch": "main",
+    "tier": "Cloudflare Free Tier ($0/year)",
+    "wranglerConfig": "wrangler.jsonc"
+  },
+  "cloudflareResources": {
+    "d1Database": {
+      "binding": "DB",
+      "databaseName": "holt-village-boules-db",
+      "migrationsDir": "migrations",
+      "manualProvisioningRequired": true,
+      "dashboardPath": "Storage & Databases -> D1 SQL Database -> Create",
+      "cliCommand": "npx wrangler d1 create holt-village-boules-db",
+      "wranglerConfigField": "d1_databases[0].database_id",
+      "notes": "Each Cloudflare account requires its own D1 database_id. Replace the UUID in wrangler.jsonc before deploying to the new account."
+    },
+    "kvNamespace": {
+      "binding": "SNAPSHOT_KV",
+      "namespaceName": "SNAPSHOT_KV",
+      "manualProvisioningRequired": true,
+      "dashboardPath": "Storage & Databases -> Workers KV -> Create a namespace",
+      "cliCommand": "npx wrangler kv namespace create SNAPSHOT_KV",
+      "wranglerConfigField": "kv_namespaces[0].id",
+      "notes": "Each Cloudflare account requires its own KV namespace id. Replace the id in wrangler.jsonc before deploying to the new account."
+    },
+    "durableObjects": [
+      {
+        "binding": "TOURNAMENT_HUB",
+        "className": "TournamentHub",
+        "storageType": "sqlite",
+        "migrationTag": "v1",
+        "manualProvisioningRequired": false,
+        "notes": "Automatically provisioned on the first wrangler deploy from wrangler.jsonc."
+      }
+    ],
+    "staticAssets": {
+      "binding": "ASSETS",
+      "directory": "./dist/client",
+      "notFoundHandling": "single-page-application",
+      "runWorkerFirst": [
+        "/api/*"
+      ],
+      "notes": "Built by Vite (@cloudflare/vite-plugin) and deployed atomically with the Worker."
+    }
+  },
+  "workersBuilds": {
+    "product": "Cloudflare Workers Builds (NOT legacy Cloudflare Pages)",
+    "dashboardPath": "Compute (Workers) -> Workers & Pages -> Create -> Continue with GitHub",
+    "fields": {
+      "projectName": "holt-village-boules",
+      "productionBranch": "main",
+      "buildCommand": "npm run build",
+      "deployCommand": "npm run deploy:production",
+      "previewCommand": ""
+    },
+    "notes": [
+      "Project name MUST match the \"name\" field in wrangler.jsonc exactly or deployment will fail.",
+      "deploy:production runs: npx wrangler d1 migrations apply holt-village-boules-db --remote && npx wrangler deploy",
+      "Leave previewCommand blank (or default npx wrangler versions upload) and NEVER set it to npm run deploy:production so non-production branches cannot migrate or mutate production D1.",
+      "Production branch defaults to the repository default branch (main) and can be adjusted later under Settings -> Build -> Branch control."
+    ]
+  },
+  "secrets": [
+    {
+      "name": "PASSWORD_PEPPER",
+      "required": true,
+      "dashboardPath": "Worker -> Settings -> Variables and Secrets -> Add (Type: Secret)",
+      "cliCommand": "npx wrangler secret put PASSWORD_PEPPER",
+      "generateCommand": "openssl rand -base64 32",
+      "notes": "Never commit this value to git. Save it in a password manager; you must supply the exact same value when running npm run seed:admin -- --execute-remote."
+    },
+    {
+      "name": "SHEETS_WEBHOOK_URL",
+      "required": false,
+      "introducedInPhase": 4,
+      "dashboardPath": "Worker -> Settings -> Variables and Secrets -> Add (Type: Secret)",
+      "cliCommand": "npx wrangler secret put SHEETS_WEBHOOK_URL",
+      "notes": "Optional Google Apps Script Web App URL for the live Google Sheets mirror."
+    },
+    {
+      "name": "SHEETS_SYNC_SECRET",
+      "required": false,
+      "introducedInPhase": 4,
+      "dashboardPath": "Worker -> Settings -> Variables and Secrets -> Add (Type: Secret)",
+      "cliCommand": "npx wrangler secret put SHEETS_SYNC_SECRET",
+      "generateCommand": "openssl rand -base64 32",
+      "notes": "Optional shared secret matching scripts/google-sheets-sync.gs for authenticating webhook pushes."
+    }
+  ],
+  "redeploymentSteps": [
+    {
+      "step": 1,
+      "title": "Authenticate Wrangler with the target Cloudflare account",
+      "commands": [
+        "npx wrangler logout",
+        "npx wrangler login",
+        "npx wrangler whoami"
+      ],
+      "notes": "Only needed if switching from another Cloudflare account on your local machine."
+    },
+    {
+      "step": 2,
+      "title": "Provision D1 database and KV namespace in the new Cloudflare account",
+      "dashboardSteps": [
+        "Create D1 database named holt-village-boules-db and copy its Database ID (UUID).",
+        "Create KV namespace named SNAPSHOT_KV and copy its Namespace ID."
+      ],
+      "alternativeCliCommands": [
+        "npx wrangler d1 create holt-village-boules-db",
+        "npx wrangler kv namespace create SNAPSHOT_KV"
+      ]
+    },
+    {
+      "step": 3,
+      "title": "Update wrangler.jsonc with the new account IDs and push to GitHub",
+      "actions": [
+        "Update d1_databases[0].database_id in wrangler.jsonc with the new D1 Database ID.",
+        "Update kv_namespaces[0].id in wrangler.jsonc with the new KV Namespace ID.",
+        "Commit and push to main (these IDs are non-secret identifiers)."
+      ]
+    },
+    {
+      "step": 4,
+      "title": "Connect GitHub via Cloudflare Workers Builds and run initial deploy",
+      "dashboardSteps": [
+        "Go to Compute (Workers) -> Workers & Pages -> Create -> Continue with GitHub.",
+        "Select repository SteveWD/HoltVillageBoules.",
+        "Set Project name = holt-village-boules, Build command = npm run build, Deploy command = npm run deploy:production, and leave Preview command blank.",
+        "Click Save and Deploy. This applies all remote D1 migrations, provisions TournamentHub, and publishes the Worker."
+      ]
+    },
+    {
+      "step": 5,
+      "title": "Configure Worker Secrets",
+      "actions": [
+        "Generate a strong random PASSWORD_PEPPER (e.g. openssl rand -base64 32) and store it in your password manager.",
+        "Add PASSWORD_PEPPER as a Secret under Worker -> Settings -> Variables and Secrets (and optionally SHEETS_WEBHOOK_URL / SHEETS_SYNC_SECRET once Phase 4 is enabled)."
+      ]
+    },
+    {
+      "step": 6,
+      "title": "Seed the 63-match tournament skeleton and initial Super Admin",
+      "commands": [
+        "npm run seed:admin -- --execute-remote"
+      ],
+      "notes": "When prompted, provide the Super Admin email, display name, password (>= 10 chars), and the exact PASSWORD_PEPPER configured in step 5. The script deletes the temporary SQL file automatically."
+    },
+    {
+      "step": 7,
+      "title": "Run live verification checks",
+      "checks": [
+        "Open https://holt-village-boules.<your-subdomain>.workers.dev and confirm API Healthy (D1, Durable Object, KV).",
+        "Run the /api/auth/login smoke test below to confirm PASSWORD_PEPPER, D1 sessions, and Free-Tier 10ms CPU compliance."
+      ]
+    }
+  ],
+  "verification": {
+    "healthEndpoint": {
+      "method": "GET",
+      "path": "/api/health",
+      "expectedStatus": 200,
+      "expectedBodySubset": {
+        "status": "ok",
+        "components": {
+          "worker": "ok",
+          "d1": {
+            "status": "ok"
+          },
+          "durableObject": {
+            "status": "ok"
+          },
+          "kv": {
+            "status": "ok"
+          }
+        }
+      }
+    },
+    "loginSmokeTest": {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "curlTemplate": "curl -i -X POST https://holt-village-boules.<your-subdomain>.workers.dev/api/auth/login -H \"Origin: https://holt-village-boules.<your-subdomain>.workers.dev\" -H \"Content-Type: application/json\" -d '{\"email\":\"<admin-email>\",\"password\":\"<admin-password>\"}'",
+      "expectedStatus": 200,
+      "expectedHeaders": [
+        "Set-Cookie: hvb_session=...; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=86400"
+      ]
+    }
+  },
+  "rollbackAndRecovery": {
+    "workerRollbackCommand": "npx wrangler rollback",
+    "d1TimeTravelRestoreCommand": "npx wrangler d1 time-travel restore holt-village-boules-db --timestamp=<ISO_8601_UTC>",
+    "d1TimeTravelRetentionFreeTier": "7 days",
+    "applicationBackupEndpoints": {
+      "export": "GET /api/admin/backup/export",
+      "restore": "POST /api/admin/backup/restore"
+    }
+  }
+}
