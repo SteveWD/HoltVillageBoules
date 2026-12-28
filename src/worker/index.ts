@@ -2,8 +2,12 @@ import { Hono } from "hono";
 import type { WorkerEnv } from "./env";
 import { TournamentHub } from "./durable-objects/tournament-hub";
 import { csrfProtection, type AppEnv } from "./auth/middleware";
-import { authRoutes } from "./routes/auth";
+import { KV_LATEST_SNAPSHOT_KEY } from "./publish";
 import { adminRoutes } from "./routes/admin";
+import { authRoutes } from "./routes/auth";
+import { publicRoutes } from "./routes/public";
+import { scoreRoutes } from "./routes/scores";
+import { teamRoutes } from "./routes/teams";
 
 export { TournamentHub };
 
@@ -31,8 +35,13 @@ app.get("/api/health", async (c) => {
   const components: {
     worker: "ok";
     d1: { status: "ok" | "error"; revision?: number | null; error?: string };
-    durableObject: { status: "ok" | "error"; error?: string };
-    kv: { status: "ok" | "error"; error?: string };
+    durableObject: {
+      status: "ok" | "error";
+      revision?: number | null;
+      connectedClients?: number;
+      error?: string;
+    };
+    kv: { status: "ok" | "error"; hasSnapshot?: boolean; error?: string };
   } = {
     worker: "ok",
     d1: { status: "ok", revision: null },
@@ -55,7 +64,9 @@ app.get("/api/health", async (c) => {
 
   try {
     const stub = c.env.TOURNAMENT_HUB.getByName("primary");
-    await stub.ping();
+    const pong = await stub.ping();
+    components.durableObject.revision = pong.revision;
+    components.durableObject.connectedClients = pong.connectedClients;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     components.durableObject = { status: "error", error: message };
@@ -65,7 +76,8 @@ app.get("/api/health", async (c) => {
   }
 
   try {
-    await c.env.SNAPSHOT_KV.get("snapshot:latest");
+    const kvSnapshot = await c.env.SNAPSHOT_KV.get(KV_LATEST_SNAPSHOT_KEY);
+    components.kv.hasSnapshot = kvSnapshot !== null;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     components.kv = { status: "error", error: message };
@@ -79,6 +91,7 @@ app.get("/api/health", async (c) => {
     components.durableObject.status === "ok" &&
     components.kv.status === "ok";
 
+  c.header("Cache-Control", "no-store");
   return c.json(
     {
       status: healthy ? "ok" : "degraded",
@@ -89,7 +102,10 @@ app.get("/api/health", async (c) => {
   );
 });
 
+app.route("/api/public", publicRoutes);
 app.route("/api/auth", authRoutes);
+app.route("/api/teams", teamRoutes);
+app.route("/api/scores", scoreRoutes);
 app.route("/api/admin", adminRoutes);
 
 app.notFound((c) => {

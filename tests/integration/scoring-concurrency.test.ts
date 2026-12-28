@@ -1,0 +1,317 @@
+import { env } from "cloudflare:workers";
+import { beforeAll, describe, expect, it } from "vitest";
+import type {
+  AdminTeam,
+  AuditLogEntry,
+  PublicMatch,
+  PublicSnapshot,
+  TournamentBackup,
+} from "../../src/shared/types";
+import { SEED_USERS, apiRequest, loginAs, seedTestDatabase } from "./helpers";
+
+describe("Authoritative Writes, Optimistic Concurrency, Idempotency & Super Admin Ops", () => {
+  let superCookie: string;
+  let teamCookie: string;
+  let scoreCookie: string;
+
+  beforeAll(async () => {
+    await seedTestDatabase();
+    superCookie = (
+      await loginAs(SEED_USERS.superAdmin.email, SEED_USERS.superAdmin.password)
+    ).cookie;
+    teamCookie = (
+      await loginAs(SEED_USERS.teamAdmin.email, SEED_USERS.teamAdmin.password)
+    ).cookie;
+    scoreCookie = (
+      await loginAs(SEED_USERS.scoreAdmin.email, SEED_USERS.scoreAdmin.password)
+    ).cookie;
+  });
+
+  async function getSnapshot(): Promise<PublicSnapshot> {
+    const res = await apiRequest("/api/public/tournament", {
+      headers: { "Cache-Control": "no-cache" },
+    });
+    expect(res.status).toBe(200);
+    return (await res.json()) as PublicSnapshot;
+  }
+
+  it("handles Team Admin add, edit, BYE auto-advance, swap, and remove cleanly", async () => {
+    const add1 = await apiRequest("/api/teams", {
+      method: "POST",
+      cookie: teamCookie,
+      body: { name: "Alpha Boules", slotNumber: 1 },
+    });
+    expect(add1.status).toBe(201);
+    const team1 = ((await add1.json()) as { team: AdminTeam }).team;
+
+    const add2 = await apiRequest("/api/teams", {
+      method: "POST",
+      cookie: teamCookie,
+      body: { name: "Beta Boules", slotNumber: 2 },
+    });
+    expect(add2.status).toBe(201);
+
+    const add3 = await apiRequest("/api/teams", {
+      method: "POST",
+      cookie: teamCookie,
+      body: { name: "Gamma Boules", slotNumber: 3 },
+    });
+    expect(add3.status).toBe(201);
+
+    // Mark slot 4 as BYE -> Gamma Boules auto-advances to R2-M01 slot B!
+    const byeRes = await apiRequest("/api/teams/bye", {
+      method: "POST",
+      cookie: teamCookie,
+      body: { slotNumber: 4, isBye: true },
+    });
+    expect(byeRes.status).toBe(200);
+
+    let snap = await getSnapshot();
+    expect(snap.matches.find((m) => m.id === "R1-M01")?.status).toBe("ready");
+    expect(snap.matches.find((m) => m.id === "R1-M02")?.status).toBe("bye");
+    expect(snap.matches.find((m) => m.id === "R2-M01")?.teamBId).toBe(
+      snap.teams.find((t) => t.name === "Gamma Boules")?.id,
+    );
+
+    // Swap slot 1 (Alpha) and slot 2 (Beta) in the same match
+    const swapRes = await apiRequest("/api/teams/swap", {
+      method: "POST",
+      cookie: teamCookie,
+      body: { slotA: 1, slotB: 2 },
+    });
+    expect(swapRes.status).toBe(200);
+
+    snap = await getSnapshot();
+    const r1m01 = snap.matches.find((m) => m.id === "R1-M01")!;
+    expect(r1m01.teamBId).toBe(team1.id);
+
+    // Rename Alpha Boules (typo fix) with optimistic version check
+    const patchRes = await apiRequest(`/api/teams/${team1.id}`, {
+      method: "PATCH",
+      cookie: teamCookie,
+      body: { name: "Alpha Flyers", expectedVersion: 2 },
+    });
+    expect(patchRes.status).toBe(200);
+
+    // Add and remove a temporary team in slot 5
+    const tempAdd = await apiRequest("/api/teams", {
+      method: "POST",
+      cookie: teamCookie,
+      body: { name: "Temp Team", slotNumber: 5 },
+    });
+    expect(tempAdd.status).toBe(201);
+    const tempId = ((await tempAdd.json()) as { team: AdminTeam }).team.id;
+
+    const delRes = await apiRequest(`/api/teams/${tempId}`, {
+      method: "DELETE",
+      cookie: teamCookie,
+    });
+    expect(delRes.status).toBe(200);
+  });
+
+  it("enforces optimistic concurrency (1 succeeds 200, 1 fails 409) and Idempotency-Key replays", async () => {
+    const beforeSnap = await getSnapshot();
+    const r1m01 = beforeSnap.matches.find((m) => m.id === "R1-M01")!;
+    expect(r1m01.status).toBe("ready");
+
+    // Fire two simultaneous score updates with the EXACT same expectedVersion
+    const [resA, resB] = await Promise.all([
+      apiRequest("/api/scores/matches/R1-M01", {
+        method: "PUT",
+        cookie: scoreCookie,
+        headers: { "Idempotency-Key": "score-r1m01-adminA" },
+        body: { scoreA: 13, scoreB: 6, expectedVersion: r1m01.version },
+      }),
+      apiRequest("/api/scores/matches/R1-M01", {
+        method: "PUT",
+        cookie: superCookie,
+        headers: { "Idempotency-Key": "score-r1m01-adminB" },
+        body: { scoreA: 8, scoreB: 13, expectedVersion: r1m01.version },
+      }),
+    ]);
+
+    const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 409]);
+
+    const winnerRes = resA.status === 200 ? resA : resB;
+    const conflictRes = resA.status === 409 ? resA : resB;
+    const winnerKey =
+      resA.status === 200 ? "score-r1m01-adminA" : "score-r1m01-adminB";
+    const winnerCookie = resA.status === 200 ? scoreCookie : superCookie;
+    const winnerPayload =
+      resA.status === 200
+        ? { scoreA: 13, scoreB: 6, expectedVersion: r1m01.version }
+        : { scoreA: 8, scoreB: 13, expectedVersion: r1m01.version };
+
+    const winnerBody = (await winnerRes.json()) as {
+      match: PublicMatch;
+      revision: number;
+    };
+    const conflictBody = (await conflictRes.json()) as {
+      code: string;
+      latestMatch?: PublicMatch;
+    };
+    expect(conflictBody.code).toBe("VERSION_CONFLICT");
+    expect(conflictBody.latestMatch).toBeDefined();
+    expect(conflictBody.latestMatch!.version).toBe(r1m01.version + 1);
+
+    // Revision incremented by EXACTLY 1 (rolled-back conflict did NOT bump revision!)
+    const afterSnap = await getSnapshot();
+    expect(afterSnap.revision).toBe(beforeSnap.revision + 1);
+
+    // Duplicate mobile retry with the exact same Idempotency-Key returns cached 200 without re-mutating
+    const replayRes = await apiRequest("/api/scores/matches/R1-M01", {
+      method: "PUT",
+      cookie: winnerCookie,
+      headers: { "Idempotency-Key": winnerKey },
+      body: winnerPayload,
+    });
+    expect(replayRes.status).toBe(200);
+    expect(replayRes.headers.get("X-Idempotent-Replay")).toBe("true");
+    const replayBody = (await replayRes.json()) as { revision: number };
+    expect(replayBody.revision).toBe(winnerBody.revision);
+
+    const afterReplaySnap = await getSnapshot();
+    expect(afterReplaySnap.revision).toBe(afterSnap.revision);
+  });
+
+  it("blocks winner-change/undo when downstream is scored, supports cascade reset, audit logs, and backup export/restore", async () => {
+    let snap = await getSnapshot();
+    const r2m01 = snap.matches.find((m) => m.id === "R2-M01")!;
+    expect(r2m01.status).toBe("ready");
+
+    // Export a JSON backup BEFORE scoring R2-M01
+    const exportRes = await apiRequest("/api/admin/backup/export", {
+      cookie: superCookie,
+    });
+    expect(exportRes.status).toBe(200);
+    expect(exportRes.headers.get("Content-Disposition")).toContain(
+      "holt-boules-backup-rev-",
+    );
+    const backup = (await exportRes.json()) as TournamentBackup;
+    expect(backup.matches).toHaveLength(63);
+
+    // Score R2-M01 -> advances winner to R3-M01 slot A
+    const scoreR2 = await apiRequest("/api/scores/matches/R2-M01", {
+      method: "PUT",
+      cookie: scoreCookie,
+      body: { scoreA: 13, scoreB: 9, expectedVersion: r2m01.version },
+    });
+    expect(scoreR2.status).toBe(200);
+
+    // Attempting to undo R1-M01 is now BLOCKED with 409 DOWNSTREAM_MATCH_SCORED
+    snap = await getSnapshot();
+    const r1m01 = snap.matches.find((m) => m.id === "R1-M01")!;
+    const blockedUndo = await apiRequest("/api/scores/matches/R1-M01/score", {
+      method: "DELETE",
+      cookie: scoreCookie,
+      body: { expectedVersion: r1m01.version },
+    });
+    expect(blockedUndo.status).toBe(409);
+    expect(((await blockedUndo.json()) as { code: string }).code).toBe(
+      "DOWNSTREAM_MATCH_SCORED",
+    );
+
+    // Same-winner typo fix on R1-M01 is STILL allowed even though R2-M01 is scored!
+    const sameWinnerFix = await apiRequest("/api/scores/matches/R1-M01", {
+      method: "PUT",
+      cookie: scoreCookie,
+      body: {
+        scoreA: r1m01.scoreA! > r1m01.scoreB! ? 13 : 5,
+        scoreB: r1m01.scoreA! > r1m01.scoreB! ? 5 : 13,
+        expectedVersion: r1m01.version,
+      },
+    });
+    expect(sameWinnerFix.status).toBe(200);
+
+    // Super Admin emergency cascade-reset from R1-M01 clears R1-M01, R2-M01, and R3-M01 slot A
+    const badCascade = await apiRequest(
+      "/api/admin/matches/R1-M01/cascade-reset",
+      {
+        method: "POST",
+        cookie: superCookie,
+        body: { confirmPhrase: "WRONG PHRASE" },
+      },
+    );
+    expect(badCascade.status).toBe(400);
+
+    const cascadeRes = await apiRequest(
+      "/api/admin/matches/R1-M01/cascade-reset",
+      {
+        method: "POST",
+        cookie: superCookie,
+        body: { confirmPhrase: "RESET R1-M01" },
+      },
+    );
+    expect(cascadeRes.status).toBe(200);
+    const cascadeBody = (await cascadeRes.json()) as {
+      resetMatchIds: string[];
+      clearedScoreMatchIds: string[];
+    };
+    expect(cascadeBody.resetMatchIds).toEqual(["R1-M01", "R2-M01", "R3-M01"]);
+    expect(cascadeBody.clearedScoreMatchIds).toEqual(["R1-M01", "R2-M01"]);
+
+    // Restore from the earlier backup -> R1-M01 is scored again, R2-M01 is ready again, revision strictly increases!
+    const preRestoreRev = (await getSnapshot()).revision;
+    const restoreRes = await apiRequest("/api/admin/backup/restore", {
+      method: "POST",
+      cookie: superCookie,
+      body: backup,
+    });
+    expect(restoreRes.status).toBe(200);
+    const restoreBody = (await restoreRes.json()) as { revision: number };
+    expect(restoreBody.revision).toBeGreaterThan(preRestoreRev);
+
+    const postRestoreSnap = await getSnapshot();
+    expect(postRestoreSnap.matches.find((m) => m.id === "R1-M01")?.status).toBe(
+      "completed",
+    );
+    expect(postRestoreSnap.matches.find((m) => m.id === "R2-M01")?.status).toBe(
+      "ready",
+    );
+
+    // Audit log pagination & filtering works
+    const logsPage1 = (await (
+      await apiRequest("/api/admin/audit-logs?limit=3", {
+        cookie: superCookie,
+      })
+    ).json()) as { logs: AuditLogEntry[]; nextBeforeId: number | null };
+    expect(logsPage1.logs).toHaveLength(3);
+    expect(logsPage1.logs[0].action).toBe("TOURNAMENT_RESTORE");
+    expect(logsPage1.nextBeforeId).not.toBeNull();
+
+    const logsPage2 = (await (
+      await apiRequest(
+        `/api/admin/audit-logs?limit=3&beforeId=${logsPage1.nextBeforeId}`,
+        { cookie: superCookie },
+      )
+    ).json()) as { logs: AuditLogEntry[] };
+    expect(logsPage2.logs.length).toBeGreaterThan(0);
+    expect(logsPage2.logs[0].id).toBeLessThan(logsPage1.nextBeforeId!);
+
+    // Registration lock toggle via PATCH /api/admin/tournament blocks team creation
+    const lockRes = await apiRequest("/api/admin/tournament", {
+      method: "PATCH",
+      cookie: superCookie,
+      body: {
+        name: "Holt Village Boules 2026 — Official",
+        registrationLocked: true,
+      },
+    });
+    expect(lockRes.status).toBe(200);
+
+    const blockedAdd = await apiRequest("/api/teams", {
+      method: "POST",
+      cookie: teamCookie,
+      body: { name: "Latecomer Team", slotNumber: 10 },
+    });
+    expect(blockedAdd.status).toBe(409);
+    expect(((await blockedAdd.json()) as { code: string }).code).toBe(
+      "REGISTRATION_LOCKED",
+    );
+
+    // Verify D1 stored the KV backup key cleanly
+    const kvBackup = await env.SNAPSHOT_KV.get("snapshot:latest");
+    expect(kvBackup).not.toBeNull();
+  });
+});

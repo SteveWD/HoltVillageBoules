@@ -1,7 +1,13 @@
 import { Hono } from "hono";
+import { planCascadeReset } from "../../shared/bracket";
 import { PERMISSIONS } from "../../shared/permissions";
 import {
+  auditLogQuerySchema,
+  cascadeResetRequestSchema,
   createUserRequestSchema,
+  matchIdSchema,
+  tournamentBackupSchema,
+  updateTournamentRequestSchema,
   updateUserRequestSchema,
 } from "../../shared/schemas";
 import type { AdminUser, AuditAction } from "../../shared/types";
@@ -15,6 +21,17 @@ import {
 } from "../auth/middleware";
 import { buildAuditLogStatement } from "../db/audit";
 import {
+  buildGuardedMatchUpdateStatement,
+  buildIncrementRevisionStatement,
+  buildPublicSnapshotFromD1,
+  buildTournamentBackupFromD1,
+  getActiveTournament,
+  getExecutionContextSafe,
+  isVersionConflictConstraintError,
+  loadBracketContext,
+  queryAuditLogs,
+} from "../db/tournament";
+import {
   buildCreateUserStatement,
   buildDeleteUserSessionsStatement,
   countActiveSuperAdmins,
@@ -23,6 +40,7 @@ import {
   listUsers,
   toAdminUser,
 } from "../db/users";
+import { publishAfterCommit } from "../publish";
 
 export const adminRoutes = new Hono<AppEnv>();
 
@@ -340,5 +358,472 @@ adminRoutes.patch(
     await c.env.DB.batch(statements);
 
     return c.json({ user: updatedUser }, 200);
+  },
+);
+
+adminRoutes.get(
+  "/audit-logs",
+  requirePermission(PERMISSIONS.VIEW_AUDIT_LOGS),
+  async (c) => {
+    const parsed = auditLogQuerySchema.safeParse({
+      limit: c.req.query("limit"),
+      beforeId: c.req.query("beforeId"),
+      action: c.req.query("action"),
+      entityType: c.req.query("entityType"),
+    });
+    if (!parsed.success) {
+      return c.json(
+        {
+          error: "Invalid audit log query parameters",
+          code: "VALIDATION_ERROR",
+          details: { issues: parsed.error.issues },
+        },
+        400,
+      );
+    }
+
+    const result = await queryAuditLogs(c.env.DB, parsed.data);
+    return c.json(result, 200);
+  },
+);
+
+adminRoutes.patch(
+  "/tournament",
+  requirePermission(PERMISSIONS.MANAGE_TOURNAMENT),
+  async (c) => {
+    const auth = getAuth(c);
+
+    let rawBody: unknown;
+    try {
+      rawBody = await c.req.json();
+    } catch {
+      return c.json(
+        { error: "Invalid JSON request body", code: "INVALID_JSON" },
+        400,
+      );
+    }
+
+    const parsed = updateTournamentRequestSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return c.json(
+        {
+          error: "Invalid tournament update payload",
+          code: "VALIDATION_ERROR",
+          details: { issues: parsed.error.issues },
+        },
+        400,
+      );
+    }
+
+    const current = await getActiveTournament(c.env.DB);
+    if (!current) {
+      return c.json(
+        {
+          error: "Tournament has not been initialized",
+          code: "NOT_INITIALIZED",
+        },
+        404,
+      );
+    }
+
+    const nextName = parsed.data.name ?? current.name;
+    const nextLocked =
+      parsed.data.registrationLocked ?? current.registrationLocked;
+    const nowIso = new Date().toISOString();
+    const nextRevision = current.revision + 1;
+
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE tournaments
+         SET name = ?,
+             registration_locked = ?,
+             revision = revision + 1,
+             updated_at = ?
+         WHERE id = ?`,
+      ).bind(nextName, nextLocked ? 1 : 0, nowIso, current.id),
+      buildAuditLogStatement(c.env.DB, {
+        tournamentId: current.id,
+        userId: auth.user.id,
+        userEmail: auth.user.email,
+        userRole: auth.user.role,
+        action: "TOURNAMENT_UPDATE",
+        entityType: "tournament",
+        entityId: current.id,
+        before: {
+          name: current.name,
+          registrationLocked: current.registrationLocked,
+        },
+        after: {
+          name: nextName,
+          registrationLocked: nextLocked,
+        },
+        tournamentRevision: nextRevision,
+        createdAt: nowIso,
+      }),
+    ]);
+
+    const snapshot = await buildPublicSnapshotFromD1(c.env.DB);
+    if (snapshot) {
+      await publishAfterCommit(c.env, getExecutionContextSafe(c), snapshot, {
+        origin: new URL(c.req.url).origin,
+      });
+    }
+
+    return c.json(
+      {
+        tournament: snapshot?.tournament ?? {
+          ...current,
+          name: nextName,
+          registrationLocked: nextLocked,
+          revision: nextRevision,
+          updatedAt: nowIso,
+        },
+        revision: snapshot?.revision ?? nextRevision,
+      },
+      200,
+    );
+  },
+);
+
+adminRoutes.post(
+  "/matches/:id/cascade-reset",
+  requirePermission(PERMISSIONS.CASCADE_RESET),
+  async (c) => {
+    const auth = getAuth(c);
+    const matchId = c.req.param("id");
+
+    const validId = matchIdSchema.safeParse(matchId);
+    if (!validId.success) {
+      return c.json({ error: "Invalid match ID", code: "INVALID_MATCH" }, 400);
+    }
+
+    let rawBody: unknown;
+    try {
+      rawBody = await c.req.json();
+    } catch {
+      return c.json(
+        { error: "Invalid JSON request body", code: "INVALID_JSON" },
+        400,
+      );
+    }
+
+    const parsed = cascadeResetRequestSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return c.json(
+        {
+          error: "Invalid cascade reset payload",
+          code: "VALIDATION_ERROR",
+          details: { issues: parsed.error.issues },
+        },
+        400,
+      );
+    }
+
+    const bracket = await loadBracketContext(c.env.DB);
+    if (!bracket) {
+      return c.json(
+        {
+          error: "Tournament has not been initialized",
+          code: "NOT_INITIALIZED",
+        },
+        404,
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const plan = planCascadeReset(bracket.state, {
+      matchId,
+      confirmPhrase: parsed.data.confirmPhrase,
+      nowIso,
+    });
+    if (!plan.ok) {
+      return c.json(
+        {
+          error: plan.error.message,
+          code: plan.error.code,
+          details: plan.error.details,
+        },
+        plan.error.httpStatus,
+      );
+    }
+
+    const matchById = new Map(bracket.matches.map((m) => [m.id, m]));
+    const nextRevision = bracket.tournament.revision + 1;
+
+    const beforeMatches = plan.value.updatedMatches.map((m) => {
+      const orig = matchById.get(m.id)!;
+      return {
+        id: orig.id,
+        teamAId: orig.teamAId,
+        teamBId: orig.teamBId,
+        scoreA: orig.scoreA,
+        scoreB: orig.scoreB,
+        winnerTeamId: orig.winnerTeamId,
+        status: orig.status,
+      };
+    });
+
+    const statements: D1PreparedStatement[] = plan.value.updatedMatches.map(
+      (updatedMatch) => {
+        const original = matchById.get(updatedMatch.id)!;
+        return buildGuardedMatchUpdateStatement(
+          c.env.DB,
+          bracket.tournament.id,
+          updatedMatch,
+          original.version,
+          { scoredByUserId: null },
+        );
+      },
+    );
+
+    statements.push(
+      buildIncrementRevisionStatement(
+        c.env.DB,
+        bracket.tournament.id,
+        nowIso,
+        plan.value.tournamentStatus,
+      ),
+      buildAuditLogStatement(c.env.DB, {
+        tournamentId: bracket.tournament.id,
+        userId: auth.user.id,
+        userEmail: auth.user.email,
+        userRole: auth.user.role,
+        action: "CASCADE_RESET",
+        entityType: "match",
+        entityId: matchId,
+        before: { matches: beforeMatches },
+        after: {
+          resetMatchIds: plan.value.resetMatchIds,
+          clearedScoreMatchIds: plan.value.clearedScoreMatchIds,
+          tournamentStatus: plan.value.tournamentStatus,
+        },
+        tournamentRevision: nextRevision,
+        createdAt: nowIso,
+      }),
+    );
+
+    try {
+      await c.env.DB.batch(statements);
+    } catch (err) {
+      if (isVersionConflictConstraintError(err)) {
+        return c.json(
+          {
+            error:
+              "One or more downstream matches changed concurrently. Refresh and retry cascade reset.",
+            code: "VERSION_CONFLICT",
+          },
+          409,
+        );
+      }
+      throw err;
+    }
+
+    const snapshot = await buildPublicSnapshotFromD1(c.env.DB);
+    if (snapshot) {
+      await publishAfterCommit(c.env, getExecutionContextSafe(c), snapshot, {
+        origin: new URL(c.req.url).origin,
+      });
+    }
+
+    return c.json(
+      {
+        resetMatchIds: plan.value.resetMatchIds,
+        clearedScoreMatchIds: plan.value.clearedScoreMatchIds,
+        tournamentStatus: plan.value.tournamentStatus,
+        revision: snapshot?.revision ?? nextRevision,
+      },
+      200,
+    );
+  },
+);
+
+adminRoutes.get(
+  "/backup/export",
+  requirePermission(PERMISSIONS.MANAGE_TOURNAMENT),
+  async (c) => {
+    const backup = await buildTournamentBackupFromD1(c.env.DB);
+    if (!backup) {
+      return c.json(
+        {
+          error: "Tournament has not been initialized",
+          code: "NOT_INITIALIZED",
+        },
+        404,
+      );
+    }
+
+    c.header(
+      "Content-Disposition",
+      `attachment; filename="holt-boules-backup-rev-${backup.revision}.json"`,
+    );
+    return c.json(backup, 200);
+  },
+);
+
+adminRoutes.post(
+  "/backup/restore",
+  requirePermission(PERMISSIONS.MANAGE_TOURNAMENT),
+  async (c) => {
+    const auth = getAuth(c);
+
+    let rawBody: unknown;
+    try {
+      rawBody = await c.req.json();
+    } catch {
+      return c.json(
+        { error: "Invalid JSON request body", code: "INVALID_JSON" },
+        400,
+      );
+    }
+
+    const parsed = tournamentBackupSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return c.json(
+        {
+          error: "Invalid tournament backup file",
+          code: "VALIDATION_ERROR",
+          details: { issues: parsed.error.issues },
+        },
+        400,
+      );
+    }
+
+    const backup = parsed.data;
+    const current = await getActiveTournament(c.env.DB);
+    const existingUsersRes = await c.env.DB.prepare("SELECT id FROM users").all<{
+      id: string;
+    }>();
+    const existingUserIds = new Set(
+      (existingUsersRes.results ?? []).map((u) => u.id),
+    );
+
+    const nowIso = new Date().toISOString();
+    // Strictly advance revision past both current live revision and backup revision so
+    // monotonic guards in DO, browser clients, and Google Sheets immediately accept restore.
+    const restoredRevision =
+      Math.max(current?.revision ?? 0, backup.revision) + 1;
+
+    const matchesParentFirst = [...backup.matches].sort(
+      (a, b) => b.round - a.round || a.position - b.position,
+    );
+
+    const statements: D1PreparedStatement[] = [
+      c.env.DB.prepare("DELETE FROM matches"),
+      c.env.DB.prepare("DELETE FROM teams"),
+      c.env.DB.prepare("DELETE FROM tournaments"),
+      c.env.DB.prepare(
+        `INSERT INTO tournaments (
+           id, name, status, revision, registration_locked, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        backup.tournament.id,
+        backup.tournament.name,
+        backup.tournament.status,
+        restoredRevision,
+        backup.tournament.registrationLocked ? 1 : 0,
+        backup.tournament.createdAt,
+        nowIso,
+      ),
+    ];
+
+    for (const team of backup.teams) {
+      statements.push(
+        c.env.DB.prepare(
+          `INSERT INTO teams (
+             id, tournament_id, name, players, contact_note, slot_number,
+             is_bye, version, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          team.id,
+          backup.tournament.id,
+          team.name,
+          team.players,
+          team.contactNote,
+          team.slotNumber,
+          team.isBye ? 1 : 0,
+          team.version,
+          team.createdAt,
+          team.updatedAt,
+        ),
+      );
+    }
+
+    for (const match of matchesParentFirst) {
+      const scoredByUserId =
+        match.scoredByUserId && existingUserIds.has(match.scoredByUserId)
+          ? match.scoredByUserId
+          : null;
+      statements.push(
+        c.env.DB.prepare(
+          `INSERT INTO matches (
+             id, tournament_id, round, position, match_number, next_match_id, next_match_slot,
+             team_a_id, team_b_id, score_a, score_b, winner_team_id,
+             status, version, scored_by_user_id, scored_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          match.id,
+          backup.tournament.id,
+          match.round,
+          match.position,
+          match.matchNumber,
+          match.nextMatchId,
+          match.nextMatchSlot,
+          match.teamAId,
+          match.teamBId,
+          match.scoreA,
+          match.scoreB,
+          match.winnerTeamId,
+          match.status,
+          match.version,
+          scoredByUserId,
+          match.scoredAt,
+          match.updatedAt,
+        ),
+      );
+    }
+
+    statements.push(
+      buildAuditLogStatement(c.env.DB, {
+        tournamentId: backup.tournament.id,
+        userId: auth.user.id,
+        userEmail: auth.user.email,
+        userRole: auth.user.role,
+        action: "TOURNAMENT_RESTORE",
+        entityType: "tournament",
+        entityId: backup.tournament.id,
+        before: current
+          ? { id: current.id, revision: current.revision, status: current.status }
+          : null,
+        after: {
+          id: backup.tournament.id,
+          sourceRevision: backup.revision,
+          restoredRevision,
+          teamCount: backup.teams.length,
+        },
+        tournamentRevision: restoredRevision,
+        createdAt: nowIso,
+      }),
+    );
+
+    await c.env.DB.batch(statements);
+
+    const snapshot = await buildPublicSnapshotFromD1(c.env.DB);
+    if (snapshot) {
+      await publishAfterCommit(c.env, getExecutionContextSafe(c), snapshot, {
+        force: true,
+        origin: new URL(c.req.url).origin,
+      });
+    }
+
+    return c.json(
+      {
+        restored: true,
+        tournament: snapshot?.tournament,
+        teamCount: backup.teams.length,
+        matchCount: backup.matches.length,
+        revision: snapshot?.revision ?? restoredRevision,
+      },
+      200,
+    );
   },
 );

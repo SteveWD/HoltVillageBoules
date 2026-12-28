@@ -558,6 +558,41 @@ describe("Team Admin rules, slot assignment, BYE auto-advance, and locking", () 
     const edit = planTeamUpdate(state, { teamId: "t1", name: "Team 1 Renamed" });
     expect(edit.ok).toBe(true);
   });
+
+  it("rejects reserved BYE / BYE #N names on real teams and guards BYE toggle against name collisions", () => {
+    let state = makeEmptyState();
+    for (const reserved of ["BYE", "bye", "BYE #1", "bye #42", "BYE 5"]) {
+      const add = planTeamAdd(state, { teamId: "t-bad", name: reserved });
+      expect(add.ok).toBe(false);
+      if (!add.ok) {
+        expect(add.error.code).toBe("RESERVED_TEAM_NAME");
+        expect(add.error.httpStatus).toBe(400);
+      }
+    }
+
+    state = addTeamOrThrow(state, "t1", "Holt Flyers", 1);
+    const rename = planTeamUpdate(state, { teamId: "t1", name: "BYE #2" });
+    expect(rename.ok).toBe(false);
+    if (!rename.ok) {
+      expect(rename.error.code).toBe("RESERVED_TEAM_NAME");
+      expect(rename.error.httpStatus).toBe(400);
+    }
+
+    // Defense-in-depth: if legacy state somehow had a team named "BYE #2", BYE toggle rejects collision
+    const legacyState: BracketState = {
+      ...state,
+      teams: [
+        ...state.teams,
+        { id: "legacy", name: "bye #2", slotNumber: 5, isBye: false, version: 1 },
+      ],
+    };
+    const collision = planByeToggle(legacyState, { slotNumber: 2, isBye: true });
+    expect(collision.ok).toBe(false);
+    if (!collision.ok) {
+      expect(collision.error.code).toBe("DUPLICATE_TEAM_NAME");
+      expect(collision.error.httpStatus).toBe(409);
+    }
+  });
 });
 
 describe("Score validation, advancement, safe edit, undo, and optimistic locking", () => {

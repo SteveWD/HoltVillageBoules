@@ -5,6 +5,8 @@ import {
   MIN_SCORE,
   TOTAL_MATCHES,
   TOTAL_ROUNDS,
+  formatMatchId,
+  isReservedByeName,
   parseMatchId,
 } from "./bracket";
 import { USER_ROLES } from "./permissions";
@@ -85,7 +87,10 @@ export const teamNameSchema = z
   .string()
   .trim()
   .min(2, "Team name must be at least 2 characters")
-  .max(60, "Team name must be at most 60 characters");
+  .max(60, "Team name must be at most 60 characters")
+  .refine((value) => !isReservedByeName(value), {
+    message: 'Team name cannot use reserved "BYE" or "BYE #N" naming',
+  });
 
 const optionalNullableTrimmedString = (maxLength: number) =>
   z
@@ -313,9 +318,32 @@ export const tournamentBackupSchema = z
     matches: z.array(adminMatchSchema).length(TOTAL_MATCHES),
   })
   .superRefine((backup, ctx) => {
+    if (backup.revision !== backup.tournament.revision) {
+      ctx.addIssue({
+        code: "custom",
+        message: `Backup revision (${backup.revision}) must match tournament.revision (${backup.tournament.revision})`,
+        path: ["revision"],
+      });
+    }
+
     const slots = new Set<number>();
     const teamIds = new Set<string>();
+    const teamNames = new Set<string>();
     for (const team of backup.teams) {
+      if (team.tournamentId !== backup.tournament.id) {
+        ctx.addIssue({
+          code: "custom",
+          message: `Team ${team.id} tournamentId does not match backup tournament id`,
+          path: ["teams"],
+        });
+      }
+      if (teamIds.has(team.id)) {
+        ctx.addIssue({
+          code: "custom",
+          message: `Duplicate team id ${team.id} in backup`,
+          path: ["teams"],
+        });
+      }
       if (slots.has(team.slotNumber)) {
         ctx.addIssue({
           code: "custom",
@@ -323,12 +351,30 @@ export const tournamentBackupSchema = z
           path: ["teams"],
         });
       }
+      const normalizedName = team.name.trim().toLowerCase();
+      if (teamNames.has(normalizedName)) {
+        ctx.addIssue({
+          code: "custom",
+          message: `Duplicate team name "${team.name}" in backup`,
+          path: ["teams"],
+        });
+      }
       slots.add(team.slotNumber);
       teamIds.add(team.id);
+      teamNames.add(normalizedName);
     }
 
     const matchIds = new Set<string>();
+    const matchNumbers = new Set<number>();
+    const roundPositions = new Set<string>();
     for (const match of backup.matches) {
+      if (match.tournamentId !== backup.tournament.id) {
+        ctx.addIssue({
+          code: "custom",
+          message: `Match ${match.id} tournamentId does not match backup tournament id`,
+          path: ["matches"],
+        });
+      }
       if (matchIds.has(match.id)) {
         ctx.addIssue({
           code: "custom",
@@ -336,7 +382,37 @@ export const tournamentBackupSchema = z
           path: ["matches"],
         });
       }
+      if (matchNumbers.has(match.matchNumber)) {
+        ctx.addIssue({
+          code: "custom",
+          message: `Duplicate matchNumber ${match.matchNumber} in backup`,
+          path: ["matches"],
+        });
+      }
+      const roundPosKey = `${match.round}:${match.position}`;
+      if (roundPositions.has(roundPosKey)) {
+        ctx.addIssue({
+          code: "custom",
+          message: `Duplicate match (round=${match.round}, position=${match.position}) in backup`,
+          path: ["matches"],
+        });
+      }
+      let expectedId: string | null = null;
+      try {
+        expectedId = formatMatchId(match.round, match.position);
+      } catch {
+        expectedId = null;
+      }
+      if (expectedId !== match.id) {
+        ctx.addIssue({
+          code: "custom",
+          message: `Match id "${match.id}" does not match (round=${match.round}, position=${match.position})`,
+          path: ["matches"],
+        });
+      }
       matchIds.add(match.id);
+      matchNumbers.add(match.matchNumber);
+      roundPositions.add(roundPosKey);
       if (match.round === TOTAL_ROUNDS && match.nextMatchId !== null) {
         ctx.addIssue({
           code: "custom",

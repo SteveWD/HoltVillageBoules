@@ -168,5 +168,65 @@ describe("Shared Zod validation schemas", () => {
       ),
     };
     expect(tournamentBackupSchema.safeParse(danglingBackup).success).toBe(false);
+
+    // Reject reserved BYE team names on real team creation
+    expect(
+      createTeamRequestSchema.safeParse({ name: "BYE #3" }).success,
+    ).toBe(false);
+    expect(createTeamRequestSchema.safeParse({ name: "bye" }).success).toBe(
+      false,
+    );
+
+    // Reject backup.revision !== backup.tournament.revision
+    expect(
+      tournamentBackupSchema.safeParse({ ...validBackup, revision: 2 }).success,
+    ).toBe(false);
+
+    // Reject duplicate team.id
+    expect(
+      tournamentBackupSchema.safeParse({
+        ...validBackup,
+        teams: [
+          validBackup.teams[0],
+          { ...validBackup.teams[0], name: "Team Two", slotNumber: 2 },
+        ],
+      }).success,
+    ).toBe(false);
+
+    // Reject duplicate case-insensitive team.name
+    expect(
+      tournamentBackupSchema.safeParse({
+        ...validBackup,
+        teams: [
+          validBackup.teams[0],
+          {
+            ...validBackup.teams[0],
+            id: "t2",
+            name: "  team one ",
+            slotNumber: 2,
+          },
+        ],
+      }).success,
+    ).toBe(false);
+
+    // Reject duplicate matchNumber
+    expect(
+      tournamentBackupSchema.safeParse({
+        ...validBackup,
+        matches: matches.map((m) =>
+          m.id === "R1-M02" ? { ...m, matchNumber: 1 } : m,
+        ),
+      }).success,
+    ).toBe(false);
+
+    // Reject match.id not matching (round, position)
+    expect(
+      tournamentBackupSchema.safeParse({
+        ...validBackup,
+        matches: matches.map((m) =>
+          m.id === "R1-M01" ? { ...m, position: 2 } : m,
+        ),
+      }).success,
+    ).toBe(false);
   });
 });

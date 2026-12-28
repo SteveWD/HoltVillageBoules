@@ -426,6 +426,10 @@ export function formatByeTeamName(slotNumber: number): string {
   return `BYE #${slotNumber}`;
 }
 
+export function isReservedByeName(name: string): boolean {
+  return /^bye(?:\s*#?\s*\d+)?$/i.test(name.trim());
+}
+
 export function applyMatchUpdates(
   matches: readonly PublicMatch[],
   updates: readonly PublicMatch[],
@@ -668,6 +672,13 @@ export function planTeamAdd(
   }
 
   const trimmedName = input.name.trim();
+  if (isReservedByeName(trimmedName)) {
+    return fail(
+      "RESERVED_TEAM_NAME",
+      `Team name "${trimmedName}" is reserved for BYE slots.`,
+      400,
+    );
+  }
   if (hasDuplicateName(state.teams, trimmedName)) {
     return fail(
       "DUPLICATE_TEAM_NAME",
@@ -773,6 +784,13 @@ export function planTeamUpdate(
 
   const nextName =
     input.name !== undefined ? input.name.trim() : existing.name;
+  if (input.name !== undefined && isReservedByeName(nextName)) {
+    return fail(
+      "RESERVED_TEAM_NAME",
+      `Team name "${nextName}" is reserved for BYE slots.`,
+      400,
+    );
+  }
   if (
     input.name !== undefined &&
     hasDuplicateName(state.teams, nextName, existing.id)
@@ -895,9 +913,18 @@ export function planByeToggle(
       );
     }
 
+    const byeName = formatByeTeamName(input.slotNumber);
+    if (hasDuplicateName(state.teams, byeName)) {
+      return fail(
+        "DUPLICATE_TEAM_NAME",
+        `A team named "${byeName}" already exists.`,
+        409,
+      );
+    }
+
     const byeTeam: BracketTeamSlot = {
       id: input.byeTeamId ?? `bye-slot-${input.slotNumber}`,
-      name: formatByeTeamName(input.slotNumber),
+      name: byeName,
       slotNumber: input.slotNumber,
       isBye: true,
       version: 1,
