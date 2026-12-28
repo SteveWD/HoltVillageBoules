@@ -28,6 +28,7 @@ export interface UseTournamentLiveResult {
 
 const POLL_INTERVAL_MS = 30_000; // Free-Tier guardrail: 30s fallback polling, paused when hidden
 const WS_PING_INTERVAL_MS = 45_000; // Zero-cost auto-response ("ping" -> "pong") without waking DO
+const WAKE_PONG_TIMEOUT_MS = 5_000;
 const UPDATE_FLASH_MS = 4_500;
 const RECONNECT_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
 
@@ -83,6 +84,7 @@ export function useTournamentLive(): UseTournamentLiveResult {
   const reconnectAttemptRef = useRef(0);
   const reconnectTimerRef = useRef<number | null>(null);
   const pingTimerRef = useRef<number | null>(null);
+  const wakePongTimerRef = useRef<number | null>(null);
   const flashTimerRef = useRef<number | null>(null);
   const unmountedRef = useRef(false);
 
@@ -209,6 +211,10 @@ export function useTournamentLive(): UseTournamentLiveResult {
       window.clearInterval(pingTimerRef.current);
       pingTimerRef.current = null;
     }
+    if (wakePongTimerRef.current !== null) {
+      window.clearTimeout(wakePongTimerRef.current);
+      wakePongTimerRef.current = null;
+    }
   }, []);
 
   const scheduleReconnect = useCallback(() => {
@@ -292,6 +298,10 @@ export function useTournamentLive(): UseTournamentLiveResult {
 
       ws.onmessage = (event) => {
         if (unmountedRef.current) return;
+        if (wakePongTimerRef.current !== null) {
+          window.clearTimeout(wakePongTimerRef.current);
+          wakePongTimerRef.current = null;
+        }
         const raw = typeof event.data === "string" ? event.data : "";
         if (!raw || raw === "pong") {
           return;
@@ -320,6 +330,10 @@ export function useTournamentLive(): UseTournamentLiveResult {
         if (pingTimerRef.current !== null) {
           window.clearInterval(pingTimerRef.current);
           pingTimerRef.current = null;
+        }
+        if (wakePongTimerRef.current !== null) {
+          window.clearTimeout(wakePongTimerRef.current);
+          wakePongTimerRef.current = null;
         }
         if (!unmountedRef.current) {
           scheduleReconnect();
@@ -371,14 +385,42 @@ export function useTournamentLive(): UseTournamentLiveResult {
         setConnectionState("offline");
         return;
       }
+
+      // Always run a lightweight ETag/If-None-Match check on wake-up (cheap 304 if unchanged)
+      // so missed updates during mobile sleep are recovered immediately.
+      void fetchHttpSnapshot();
+
       const ws = wsRef.current;
-      if (!ws || ws.readyState !== WebSocket.OPEN) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        // Probe for half-open dead mobile sockets using zero-cost auto-response "ping" -> "pong".
+        try {
+          ws.send("ping");
+          if (wakePongTimerRef.current !== null) {
+            window.clearTimeout(wakePongTimerRef.current);
+          }
+          wakePongTimerRef.current = window.setTimeout(() => {
+            wakePongTimerRef.current = null;
+            if (!unmountedRef.current && wsRef.current === ws) {
+              try {
+                ws.close(4000, "Wake-up ping timeout");
+              } catch {
+                // Ignore close error
+              }
+            }
+          }, WAKE_PONG_TIMEOUT_MS);
+        } catch {
+          try {
+            ws.close();
+          } catch {
+            // Ignore close error
+          }
+        }
+      } else {
         reconnectAttemptRef.current = 0;
         if (reconnectTimerRef.current !== null) {
           window.clearTimeout(reconnectTimerRef.current);
           reconnectTimerRef.current = null;
         }
-        void fetchHttpSnapshot();
         connectWebSocket();
       }
     };

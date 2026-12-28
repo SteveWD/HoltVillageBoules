@@ -28,7 +28,7 @@ export interface PublicBracketViewProps {
 
 const ROUNDS: readonly RoundNumber[] = [1, 2, 3, 4, 5, 6];
 const CARD_WIDTH = 224;
-const CARD_HEIGHT = 76;
+const CARD_HEIGHT = 78;
 const COL_GAP = 48;
 const COL_PITCH = CARD_WIDTH + COL_GAP;
 const UNIT_HEIGHT = 92;
@@ -65,6 +65,10 @@ export function PublicBracketView({
   }>({ active: false, startX: 0, startY: 0, scrollLeft: 0, scrollTop: 0 });
 
   const zoom = ZOOM_STEPS[zoomIndex];
+  const matchesRef = useRef(snapshot.matches);
+  matchesRef.current = snapshot.matches;
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
 
   const teamById = useMemo(
     () => new Map(snapshot.teams.map((t) => [t.id, t])),
@@ -109,20 +113,22 @@ export function PublicBracketView({
       .slice(0, 8);
   }, [realTeams, teamFilter]);
 
-  // Smoothly scroll to a highlighted team's Round 1 match when chosen externally
+  // Smoothly scroll to a highlighted team's Round 1 match ONLY when highlightedTeamId changes
+  // (never snap back on live score arrivals or zoom clicks)
   useEffect(() => {
     if (!highlightedTeamId || !scrollContainerRef.current) {
       return;
     }
-    const history = getTeamMatchHistory(snapshot.matches, highlightedTeamId);
+    const history = getTeamMatchHistory(matchesRef.current, highlightedTeamId);
     if (history.length === 0) return;
     const focusMatch = history[0];
+    const currentZoom = zoomRef.current;
     const { x, centerY } = getMatchCoords(focusMatch.round, focusMatch.position);
     const el = scrollContainerRef.current;
-    const targetLeft = Math.max(0, x * zoom - 40);
-    const targetTop = Math.max(0, centerY * zoom - el.clientHeight / 2);
+    const targetLeft = Math.max(0, x * currentZoom - 40);
+    const targetTop = Math.max(0, centerY * currentZoom - el.clientHeight / 2);
     el.scrollTo({ left: targetLeft, top: targetTop, behavior: "smooth" });
-  }, [highlightedTeamId, snapshot.matches, zoom]);
+  }, [highlightedTeamId]);
 
   const jumpToRound = (round: RoundNumber) => {
     const el = scrollContainerRef.current;
