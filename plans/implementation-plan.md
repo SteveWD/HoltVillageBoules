@@ -653,10 +653,10 @@ Execute these phases in order. Do not advance to the next phase until all accept
 - [x] **Done when:** `npm run dev` serves the placeholder React page and `GET /api/health` returns `200 OK` locally.
 
 ### Phase 2 — Shared Domain Logic & Pure Bracket Engine
-- [ ] Implement `src/shared/types.ts`, `src/shared/schemas.ts`, `src/shared/permissions.ts`, and `src/shared/bracket.ts`.
-- [ ] Implement deterministic 63-match generation, slot-to-Round-1 mapping, `BYE` auto-advance logic, score validation, winner advancement, safe edit/undo guards, and cascade-reset planner.
-- [ ] Write comprehensive unit tests in `tests/unit/bracket.test.ts`.
-- [ ] **Done when:** All unit tests pass (`npm test`) covering every edge case including Round 1→Final progression, `BYE`s, and downstream blocking.
+- [x] Implement `src/shared/types.ts`, `src/shared/schemas.ts`, `src/shared/permissions.ts`, and `src/shared/bracket.ts`.
+- [x] Implement deterministic 63-match generation, slot-to-Round-1 mapping, `BYE` auto-advance logic, score validation, winner advancement, safe edit/undo guards, and cascade-reset planner.
+- [x] Write comprehensive unit tests in `tests/unit/bracket.test.ts`.
+- [x] **Done when:** All unit tests pass (`npm test`) covering every edge case including Round 1→Final progression, `BYE`s, and downstream blocking.
 
 ### Phase 3 — Authentication, Sessions, RBAC & Bootstrap Script
 - [ ] Implement Web Crypto HMAC-pepper + PBKDF2-SHA256 (`50,000` iterations for Free-Tier 10 ms CPU safety) and SHA-256 session token hashing in `src/worker/auth/crypto.ts`.
