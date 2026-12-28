@@ -537,7 +537,7 @@ When a tournament is initialized, all 63 matches are pre-created:
 | Method & Path | Purpose | Notes |
 | --- | --- | --- |
 | `GET /api/public/tournament` | Full public snapshot (`tournament`, `teams`, `matches`, `revision`, `updatedAt`) | Supports `If-None-Match` (`304 Not Modified`). Read chain: `DO → D1 → KV`. Sets `Cache-Control: public, max-age=2, stale-while-revalidate=30, stale-if-error=86400`. |
-| `GET /api/public/live` | WebSocket upgrade (`Upgrade: websocket`) | Handled by `TournamentHub` Durable Object using Hibernatable WebSockets. Immediately sends current snapshot on connect; pushes updates on every commit; responds to client `{"type":"ping"}` with `{"type":"pong"}`. |
+| `GET /api/public/live` | WebSocket upgrade (`Upgrade: websocket`) | Handled by `TournamentHub` Durable Object using Hibernatable WebSockets. Immediately sends current snapshot on connect; pushes updates on every commit; auto-responds to plain text `"ping"` with `"pong"` without waking the DO. |
 | `GET /api/public/export/matches.csv` | Spreadsheet-ready CSV of all 63 matches | Served from the same `DO → D1 → KV` cached snapshot with `ETag: "rev-<N>"` (`304 Not Modified`) and CSV-injection sanitization (prefixing leading `=`, `+`, `-`, `@` in team names). |
 | `GET /api/public/export/teams.csv` | Spreadsheet-ready CSV of all 64 Round 1 slots | Public fields only (`slot`, `name`, `players`, `is_bye`; excludes `contact_note`), `ETag`/`304` supported, CSV-injection sanitized. |
 | `GET /api/health` | Deep health check | Verifies Worker, D1 query (`SELECT revision FROM tournaments`), DO reachability, and KV read. Returns `200` (healthy) or `503` (degraded with per-component status) for external uptime monitors. |
@@ -647,10 +647,10 @@ The implementing agent MUST verify every layer before marking the work complete:
 Execute these phases in order. Do not advance to the next phase until all acceptance criteria for the current phase pass.
 
 ### Phase 1 — Project Scaffolding & Cloudflare Configuration
-- [ ] Initialize TypeScript project (`package.json` including `dev`, `build`, `deploy:production`, and `check` scripts, `tsconfig.json`, Vite + React + Tailwind CSS, Hono, Zod, Wrangler, Vitest + `@cloudflare/vitest-pool-workers`, Playwright).
-- [ ] Create `wrangler.jsonc` with Static Assets (`run_worker_first: ["/api/*"]`), D1 (`DB`), KV (`SNAPSHOT_KV`), and SQLite Durable Object (`TOURNAMENT_HUB`).
-- [ ] Create `migrations/0001_initial_schema.sql` and verify `wrangler d1 migrations apply --local` succeeds cleanly.
-- [ ] **Done when:** `npm run dev` serves the placeholder React page and `GET /api/health` returns `200 OK` locally.
+- [x] Initialize TypeScript project (`package.json` including `dev`, `build`, `deploy:production`, and `check` scripts, `tsconfig.json`, Vite + React + Tailwind CSS, Hono, Zod, Wrangler, Vitest + `@cloudflare/vitest-plugin`, Playwright).
+- [x] Create `wrangler.jsonc` with Static Assets (`run_worker_first: ["/api/*"]`), D1 (`DB`), KV (`SNAPSHOT_KV`), and SQLite Durable Object (`TOURNAMENT_HUB`).
+- [x] Create `migrations/0001_initial_schema.sql` and verify `wrangler d1 migrations apply --local` succeeds cleanly.
+- [x] **Done when:** `npm run dev` serves the placeholder React page and `GET /api/health` returns `200 OK` locally.
 
 ### Phase 2 — Shared Domain Logic & Pure Bracket Engine
 - [ ] Implement `src/shared/types.ts`, `src/shared/schemas.ts`, `src/shared/permissions.ts`, and `src/shared/bracket.ts`.
