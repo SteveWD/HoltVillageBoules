@@ -697,6 +697,10 @@ Execute these phases in order. Do not advance to the next phase until all accept
 - [x] Build `TeamAdminPanel` (64-slot board paired into 32 Round 1 matches, quick-add, edit, swap, remove, `BYE` toggle, locked-match indicators).
 - [x] Build `ScoreAdminPanel` (filterable by Ready/Completed/Round/Search, touch-friendly Score Modal, live winner preview, Undo Score, `409` Conflict Resolution dialog, retryable offline error handling with `Idempotency-Key`).
 - [x] Build `SuperAdminPanel` (User management, Audit Log viewer, Registration Lock, JSON Backup Export/Restore, Emergency Cascade Reset).
+- [ ] Resolve Phase 6 review issues before tournament use:
+  - **Issue #1 (`TeamAdminPanel.tsx` & `SuperAdminPanel.tsx` modal errors hidden behind backdrop):** Render a modal-scoped error banner inside the Edit Team, Remove Team, Reset Password, and Restore Backup modals so failed submissions (e.g., duplicate/reserved team name, version conflict, or restore error) are visible inside the active dialog instead of hidden behind the `z-50` overlay.
+  - **Issue #2 (`SuperAdminPanel.tsx` Audit Log action filter):** Replace the un-debounced free-text action filter with a `<select>` dropdown of the `AuditAction` enum values (matching the backend's exact `WHERE action = ?` query) and ignore stale out-of-order `loadLogs` responses via a request sequence ref.
+  - **Minor (`ScoreAdminPanel.tsx` conflict & undo retry UX):** Reset `setConfirmUndo(false)` inside `handleReloadConflict`, and track save vs. undo network-retryable state separately so a dropped-signal error during Undo doesn't relabel the primary Save button to `"Retry Save"`.
 - [x] **Done when:** Each role sees and can perform only its authorized workflows; errors and conflicts are clearly surfaced in the UI.
 
 ### Phase 7 — End-to-End Verification, Documentation & Deployment Readiness
