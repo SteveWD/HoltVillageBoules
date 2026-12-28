@@ -693,11 +693,11 @@ Execute these phases in order. Do not advance to the next phase until all accept
 - [x] **Done when:** Public UI renders cleanly on mobile (375px) and desktop (1440px), updates in real time without refresh, and stays readable when network is throttled/offline.
 
 ### Phase 6 — Admin Frontend (Team Admin, Score Admin, Super Admin)
-- [ ] Build `useAuth` hook and `LoginModal` / `/admin` route with role-scoped navigation.
-- [ ] Build `TeamAdminPanel` (64-slot board paired into 32 Round 1 matches, quick-add, edit, swap, remove, `BYE` toggle, locked-match indicators).
-- [ ] Build `ScoreAdminPanel` (filterable by Ready/Completed/Round/Search, touch-friendly Score Modal, live winner preview, Undo Score, `409` Conflict Resolution dialog, retryable offline error handling with `Idempotency-Key`).
-- [ ] Build `SuperAdminPanel` (User management, Audit Log viewer, Registration Lock, JSON Backup Export/Restore, Emergency Cascade Reset).
-- [ ] **Done when:** Each role sees and can perform only its authorized workflows; errors and conflicts are clearly surfaced in the UI.
+- [x] Build `useAuth` hook and `LoginModal` / `/admin` route with role-scoped navigation.
+- [x] Build `TeamAdminPanel` (64-slot board paired into 32 Round 1 matches, quick-add, edit, swap, remove, `BYE` toggle, locked-match indicators).
+- [x] Build `ScoreAdminPanel` (filterable by Ready/Completed/Round/Search, touch-friendly Score Modal, live winner preview, Undo Score, `409` Conflict Resolution dialog, retryable offline error handling with `Idempotency-Key`).
+- [x] Build `SuperAdminPanel` (User management, Audit Log viewer, Registration Lock, JSON Backup Export/Restore, Emergency Cascade Reset).
+- [x] **Done when:** Each role sees and can perform only its authorized workflows; errors and conflicts are clearly surfaced in the UI.
 
 ### Phase 7 — End-to-End Verification, Documentation & Deployment Readiness
 - [ ] Write and run Playwright E2E suite (`tests/e2e/tournament-flow.spec.ts`) covering all 3 admin roles, live multi-tab WebSocket updates, concurrency conflicts, and mobile responsiveness.

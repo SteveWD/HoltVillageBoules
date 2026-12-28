@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, ArrowLeft, Loader2, RefreshCw, Shield } from "lucide-react";
+import { AlertTriangle, Loader2, RefreshCw } from "lucide-react";
+import { AdminPortal } from "./components/AdminPortal";
 import { Header, type PublicViewMode } from "./components/Header";
 import { PublicBracketView } from "./components/PublicBracketView";
 import { PublicRoundView } from "./components/PublicRoundView";
@@ -54,37 +55,13 @@ export default function App() {
     setViewMode("bracket");
   }, []);
 
-  // Admin portal shell (full role-scoped panels are implemented in Phase 6)
   if (pathname.startsWith("/admin")) {
     return (
-      <div className="min-h-screen bg-stone-50 text-slate-900">
-        <div className="mx-auto max-w-2xl px-4 py-10">
-          <button
-            type="button"
-            onClick={() => navigate("/")}
-            className="mb-6 inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-stone-100"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            Back to Live Draw
-          </button>
-
-          <div className="rounded-2xl border border-stone-300 bg-white p-6 shadow-xs">
-            <div className="flex items-center gap-3">
-              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-800 text-white">
-                <Shield className="h-5 w-5" aria-hidden="true" />
-              </div>
-              <div>
-                <h1 className="text-xl font-extrabold text-slate-950">
-                  Tournament Admin Portal
-                </h1>
-                <p className="text-sm text-slate-600">
-                  Admin login & role-scoped panels are coming in Phase 6.
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
+      <AdminPortal
+        snapshot={snapshot}
+        onDataChanged={() => void refreshNow()}
+        onBackToPublic={() => navigate("/")}
+      />
     );
   }
 
