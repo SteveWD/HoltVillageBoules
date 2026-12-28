@@ -73,7 +73,9 @@ export function ScoreAdminPanel({
   const [draft, setDraft] = useState<ScoreDraft | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
-  const [isNetworkRetryable, setIsNetworkRetryable] = useState(false);
+  const [networkRetryAction, setNetworkRetryAction] = useState<
+    "save" | "undo" | null
+  >(null);
   const [confirmUndo, setConfirmUndo] = useState(false);
   const [undoIdempotencyKey, setUndoIdempotencyKey] = useState<string>(() =>
     createIdempotencyKey(),
@@ -139,7 +141,7 @@ export function ScoreAdminPanel({
     });
     setUndoIdempotencyKey(createIdempotencyKey());
     setModalError(null);
-    setIsNetworkRetryable(false);
+    setNetworkRetryAction(null);
     setConfirmUndo(false);
     setConflict(null);
   };
@@ -147,7 +149,7 @@ export function ScoreAdminPanel({
   const closeModal = () => {
     setDraft(null);
     setModalError(null);
-    setIsNetworkRetryable(false);
+    setNetworkRetryAction(null);
     setConfirmUndo(false);
     setConflict(null);
   };
@@ -166,7 +168,7 @@ export function ScoreAdminPanel({
         : null,
     );
     setModalError(null);
-    setIsNetworkRetryable(false);
+    setNetworkRetryAction(null);
   };
 
   const stepScore = (side: "A" | "B", delta: number) => {
@@ -183,7 +185,7 @@ export function ScoreAdminPanel({
       };
     });
     setModalError(null);
-    setIsNetworkRetryable(false);
+    setNetworkRetryAction(null);
   };
 
   const activeMatch = draft ? (matchById.get(draft.matchId) ?? null) : null;
@@ -234,7 +236,7 @@ export function ScoreAdminPanel({
 
     setSubmitting(true);
     setModalError(null);
-    setIsNetworkRetryable(false);
+    setNetworkRetryAction(null);
 
     try {
       await setMatchScoreRequest(
@@ -257,7 +259,7 @@ export function ScoreAdminPanel({
           setModalError(
             "Signal dropped while saving. Your scores are preserved below — tap Retry Save (uses the same Idempotency-Key safely).",
           );
-          setIsNetworkRetryable(true);
+          setNetworkRetryAction("save");
         } else if (
           err.status === 409 &&
           err.code === "VERSION_CONFLICT" &&
@@ -273,7 +275,7 @@ export function ScoreAdminPanel({
         }
       } else {
         setModalError("Unexpected error saving score. Please retry.");
-        setIsNetworkRetryable(true);
+        setNetworkRetryAction("save");
       }
     } finally {
       setSubmitting(false);
@@ -284,7 +286,7 @@ export function ScoreAdminPanel({
     if (!draft || !activeMatch) return;
     setSubmitting(true);
     setModalError(null);
-    setIsNetworkRetryable(false);
+    setNetworkRetryAction(null);
 
     try {
       await undoMatchScoreRequest(
@@ -299,9 +301,9 @@ export function ScoreAdminPanel({
       if (err instanceof ApiError) {
         if (err.isNetworkError) {
           setModalError(
-            "Signal dropped while clearing score. Tap Confirm Clear Score again to retry safely.",
+            "Signal dropped while clearing score. Tap Retry Clear Score below to retry safely.",
           );
-          setIsNetworkRetryable(true);
+          setNetworkRetryAction("undo");
         } else if (
           err.status === 409 &&
           err.code === "VERSION_CONFLICT" &&
@@ -331,6 +333,8 @@ export function ScoreAdminPanel({
       idempotencyKey: createIdempotencyKey(),
     });
     setUndoIdempotencyKey(createIdempotencyKey());
+    setConfirmUndo(false);
+    setNetworkRetryAction(null);
     setConflict(null);
     setModalError(null);
     onDataChanged();
@@ -589,7 +593,7 @@ export function ScoreAdminPanel({
                 role="alert"
                 className="mb-4 flex items-start gap-2 rounded-xl border border-rose-700/30 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-900"
               >
-                {isNetworkRetryable ? (
+                {networkRetryAction !== null ? (
                   <WifiOff className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                 ) : (
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -716,7 +720,7 @@ export function ScoreAdminPanel({
               >
                 {submitting
                   ? "Saving Score…"
-                  : isNetworkRetryable
+                  : networkRetryAction === "save"
                     ? "Retry Save"
                     : "Confirm & Save Score"}
               </button>
@@ -743,7 +747,12 @@ export function ScoreAdminPanel({
                       <div className="mt-2.5 flex justify-end gap-2">
                         <button
                           type="button"
-                          onClick={() => setConfirmUndo(false)}
+                          onClick={() => {
+                            setConfirmUndo(false);
+                            if (networkRetryAction === "undo") {
+                              setNetworkRetryAction(null);
+                            }
+                          }}
                           className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800"
                         >
                           Cancel
@@ -754,7 +763,11 @@ export function ScoreAdminPanel({
                           onClick={() => void handleUndoScore()}
                           className="rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-rose-800"
                         >
-                          {submitting ? "Clearing…" : "Confirm Clear Score"}
+                          {submitting
+                            ? "Clearing…"
+                            : networkRetryAction === "undo"
+                              ? "Retry Clear Score"
+                              : "Confirm Clear Score"}
                         </button>
                       </div>
                     </div>

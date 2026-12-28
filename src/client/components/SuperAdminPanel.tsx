@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -21,6 +21,7 @@ import { getDownstreamMatchIds } from "../../shared/bracket";
 import { tournamentBackupSchema } from "../../shared/schemas";
 import type {
   AdminUser,
+  AuditAction,
   AuditEntityType,
   AuditLogEntry,
   AuthUser,
@@ -52,12 +53,34 @@ const ROLE_LABELS: Record<UserRole, string> = {
   score_admin: "Score Admin",
 };
 
+const AUDIT_ACTIONS: readonly AuditAction[] = [
+  "TEAM_CREATE",
+  "TEAM_UPDATE",
+  "TEAM_SWAP",
+  "TEAM_DELETE",
+  "TEAM_BYE_SET",
+  "TEAM_BYE_CLEAR",
+  "SCORE_SET",
+  "SCORE_UPDATE",
+  "SCORE_UNDO",
+  "CASCADE_RESET",
+  "USER_CREATE",
+  "USER_UPDATE",
+  "USER_DISABLE",
+  "USER_ENABLE",
+  "USER_PASSWORD_RESET",
+  "USER_PASSWORD_CHANGE",
+  "TOURNAMENT_UPDATE",
+  "TOURNAMENT_RESTORE",
+];
+
 export function SuperAdminPanel({
   currentUser,
   snapshot,
   onDataChanged,
 }: SuperAdminPanelProps) {
   const [error, setError] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -90,8 +113,9 @@ export function SuperAdminPanel({
   const [logEntityFilter, setLogEntityFilter] = useState<
     AuditEntityType | ""
   >("");
-  const [logActionFilter, setLogActionFilter] = useState("");
+  const [logActionFilter, setLogActionFilter] = useState<AuditAction | "">("");
   const [expandedLogId, setExpandedLogId] = useState<number | null>(null);
+  const logRequestSeqRef = useRef(0);
 
   // Backup restore state (double confirmation)
   const [pendingBackup, setPendingBackup] = useState<TournamentBackup | null>(
@@ -120,22 +144,31 @@ export function SuperAdminPanel({
 
   const loadLogs = useCallback(
     async (opts?: { append?: boolean; beforeId?: number }) => {
+      const requestId = ++logRequestSeqRef.current;
       setLoadingLogs(true);
       try {
         const res = await fetchAuditLogs({
           limit: 30,
           beforeId: opts?.beforeId,
           entityType: logEntityFilter || undefined,
-          action: logActionFilter.trim() || undefined,
+          action: logActionFilter || undefined,
         });
+        if (requestId !== logRequestSeqRef.current) {
+          return;
+        }
         setLogs((prev) => (opts?.append ? [...prev, ...res.logs] : res.logs));
         setNextBeforeId(res.nextBeforeId);
       } catch (err) {
+        if (requestId !== logRequestSeqRef.current) {
+          return;
+        }
         setError(
           err instanceof ApiError ? err.message : "Failed to load audit logs.",
         );
       } finally {
-        setLoadingLogs(false);
+        if (requestId === logRequestSeqRef.current) {
+          setLoadingLogs(false);
+        }
       }
     },
     [logEntityFilter, logActionFilter],
@@ -292,7 +325,7 @@ export function SuperAdminPanel({
     e.preventDefault();
     if (!resetPasswordUser) return;
     setBusy(true);
-    setError(null);
+    setModalError(null);
     try {
       await updateAdminUserRequest(resetPasswordUser.id, {
         newPassword: resetPasswordValue,
@@ -303,10 +336,11 @@ export function SuperAdminPanel({
       );
       setResetPasswordUser(null);
       setResetPasswordValue("");
+      setModalError(null);
       await loadUsers();
       void loadLogs();
     } catch (err) {
-      setError(
+      setModalError(
         err instanceof ApiError ? err.message : "Failed to reset password.",
       );
     } finally {
@@ -362,6 +396,7 @@ export function SuperAdminPanel({
       setPendingBackup(validated.data);
       setRestoreChecked(false);
       setRestoreConfirmWord("");
+      setModalError(null);
     } catch {
       setError("Could not parse the selected file as valid JSON.");
     }
@@ -370,19 +405,20 @@ export function SuperAdminPanel({
   const handleConfirmRestore = async () => {
     if (!pendingBackup) return;
     setBusy(true);
-    setError(null);
+    setModalError(null);
     try {
       const res = await restoreBackupRequest(pendingBackup);
       setPendingBackup(null);
       setRestoreChecked(false);
       setRestoreConfirmWord("");
+      setModalError(null);
       showSuccess(
         `Restored backup (${res.teamCount} teams, ${res.matchCount} matches) at Rev ${res.revision}.`,
       );
       onDataChanged();
       void loadLogs();
     } catch (err) {
-      setError(
+      setModalError(
         err instanceof ApiError ? err.message : "Failed to restore backup.",
       );
     } finally {
@@ -674,6 +710,7 @@ export function SuperAdminPanel({
                           onClick={() => {
                             setResetPasswordUser(u);
                             setResetPasswordValue("");
+                            setModalError(null);
                           }}
                           className="inline-flex items-center gap-1 rounded-lg border border-stone-300 px-2 py-1 text-xs font-bold text-slate-800 hover:bg-stone-100"
                         >
@@ -837,14 +874,21 @@ export function SuperAdminPanel({
               <option value="tournament">Tournament</option>
             </select>
 
-            <input
-              type="text"
+            <select
               value={logActionFilter}
-              onChange={(e) => setLogActionFilter(e.target.value.toUpperCase())}
-              placeholder="Action (e.g. SCORE_SET)"
+              onChange={(e) =>
+                setLogActionFilter(e.target.value as AuditAction | "")
+              }
               aria-label="Filter audit log by action"
-              className="w-44 rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs font-medium"
-            />
+              className="rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-bold"
+            >
+              <option value="">All Actions</option>
+              {AUDIT_ACTIONS.map((action) => (
+                <option key={action} value={action}>
+                  {action}
+                </option>
+              ))}
+            </select>
 
             <button
               type="button"
@@ -959,6 +1003,15 @@ export function SuperAdminPanel({
               All active sessions for {resetPasswordUser.email} will be revoked
               immediately.
             </p>
+            {modalError && (
+              <div
+                role="alert"
+                className="mt-3 flex items-start gap-2 rounded-xl border border-rose-700/30 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-900"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{modalError}</span>
+              </div>
+            )}
             <form onSubmit={handleResetPassword} className="mt-4 space-y-3">
               <input
                 type="password"
@@ -972,7 +1025,10 @@ export function SuperAdminPanel({
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setResetPasswordUser(null)}
+                  onClick={() => {
+                    setResetPasswordUser(null);
+                    setModalError(null);
+                  }}
                   className="rounded-xl border border-stone-300 px-4 py-2 text-xs font-bold text-slate-800"
                 >
                   Cancel
@@ -1005,6 +1061,16 @@ export function SuperAdminPanel({
                 Confirm Tournament Backup Restore
               </h3>
             </div>
+
+            {modalError && (
+              <div
+                role="alert"
+                className="mb-3 flex items-start gap-2 rounded-xl border border-rose-700/30 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-900"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{modalError}</span>
+              </div>
+            )}
 
             <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 text-xs font-medium text-slate-800 space-y-1">
               <p>
@@ -1050,7 +1116,10 @@ export function SuperAdminPanel({
             <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setPendingBackup(null)}
+                onClick={() => {
+                  setPendingBackup(null);
+                  setModalError(null);
+                }}
                 className="rounded-xl border border-stone-300 px-4 py-2 text-xs font-bold text-slate-800"
               >
                 Cancel

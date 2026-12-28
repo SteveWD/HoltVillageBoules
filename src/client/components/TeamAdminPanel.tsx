@@ -67,6 +67,7 @@ export function TeamAdminPanel({ onDataChanged }: TeamAdminPanelProps) {
   const [confirmDeleteTeam, setConfirmDeleteTeam] = useState<AdminTeam | null>(
     null,
   );
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const loadTeams = useCallback(async () => {
     setLoading(true);
@@ -167,14 +168,14 @@ export function TeamAdminPanel({ onDataChanged }: TeamAdminPanelProps) {
     setEditName(team.name);
     setEditPlayers(team.players ?? "");
     setEditContact(team.contactNote ?? "");
-    setError(null);
+    setModalError(null);
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingTeam) return;
     setBusy(true);
-    setError(null);
+    setModalError(null);
     try {
       const res = await updateTeamRequest(editingTeam.id, {
         name: editName.trim(),
@@ -183,11 +184,12 @@ export function TeamAdminPanel({ onDataChanged }: TeamAdminPanelProps) {
         expectedVersion: editingTeam.version,
       });
       setEditingTeam(null);
+      setModalError(null);
       showSuccess(`Updated "${res.team.name}".`);
       await loadTeams();
       onDataChanged();
     } catch (err) {
-      setError(
+      setModalError(
         err instanceof ApiError ? err.message : "Failed to update team.",
       );
     } finally {
@@ -197,15 +199,16 @@ export function TeamAdminPanel({ onDataChanged }: TeamAdminPanelProps) {
 
   const handleDeleteTeam = async (team: AdminTeam) => {
     setBusy(true);
-    setError(null);
+    setModalError(null);
     try {
       await deleteTeamRequest(team.id);
       setConfirmDeleteTeam(null);
+      setModalError(null);
       showSuccess(`Removed "${team.name}" from Slot #${team.slotNumber}.`);
       await loadTeams();
       onDataChanged();
     } catch (err) {
-      setError(
+      setModalError(
         err instanceof ApiError ? err.message : "Failed to remove team.",
       );
     } finally {
@@ -685,7 +688,10 @@ export function TeamAdminPanel({ onDataChanged }: TeamAdminPanelProps) {
                         <button
                           type="button"
                           disabled={slotLock.locked || busy}
-                          onClick={() => setConfirmDeleteTeam(team)}
+                          onClick={() => {
+                            setModalError(null);
+                            setConfirmDeleteTeam(team);
+                          }}
                           title={slotLock.reason ?? "Remove team"}
                           className="inline-flex items-center rounded-lg border border-rose-700/30 bg-rose-50 p-1.5 text-rose-900 hover:bg-rose-100 disabled:opacity-40"
                           aria-label={`Remove ${team.name}`}
@@ -785,13 +791,26 @@ export function TeamAdminPanel({ onDataChanged }: TeamAdminPanelProps) {
               </h3>
               <button
                 type="button"
-                onClick={() => setEditingTeam(null)}
+                onClick={() => {
+                  setEditingTeam(null);
+                  setModalError(null);
+                }}
                 aria-label="Close"
                 className="rounded-lg p-1 text-slate-600 hover:bg-stone-100"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
+
+            {modalError && (
+              <div
+                role="alert"
+                className="mb-4 flex items-start gap-2 rounded-xl border border-rose-700/30 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-900"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{modalError}</span>
+              </div>
+            )}
 
             <form onSubmit={handleSaveEdit} className="space-y-3.5">
               <div>
@@ -847,7 +866,10 @@ export function TeamAdminPanel({ onDataChanged }: TeamAdminPanelProps) {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setEditingTeam(null)}
+                  onClick={() => {
+                    setEditingTeam(null);
+                    setModalError(null);
+                  }}
                   className="rounded-xl border border-stone-300 px-4 py-2 text-xs font-bold text-slate-800 hover:bg-stone-100"
                 >
                   Cancel
@@ -880,10 +902,22 @@ export function TeamAdminPanel({ onDataChanged }: TeamAdminPanelProps) {
               This will empty Slot #{confirmDeleteTeam.slotNumber}. You can add
               another team or mark it as a BYE afterward.
             </p>
+            {modalError && (
+              <div
+                role="alert"
+                className="mt-3 flex items-start gap-2 rounded-xl border border-rose-700/30 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-900"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{modalError}</span>
+              </div>
+            )}
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setConfirmDeleteTeam(null)}
+                onClick={() => {
+                  setConfirmDeleteTeam(null);
+                  setModalError(null);
+                }}
                 className="rounded-xl border border-stone-300 px-4 py-2 text-xs font-bold text-slate-800 hover:bg-stone-100"
               >
                 Cancel
