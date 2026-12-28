@@ -26,7 +26,7 @@
       "binding": "DB",
       "database_name": "holt-village-boules-db",
       // Local placeholder ID — replace with provisioned Cloudflare D1 database_id before remote deploy
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "5c9c4663-430f-479a-9f2f-b17f1603d722",
       "migrations_dir": "migrations"
     }
   ],
@@ -34,7 +34,7 @@
     {
       "binding": "SNAPSHOT_KV",
       // Local placeholder ID — replace with provisioned Cloudflare KV namespace id before remote deploy
-      "id": "00000000000000000000000000000000"
+      "id": "8865974e0074474bb744fbbf9a75bf8b"
     }
   ],
   "durable_objects": {
