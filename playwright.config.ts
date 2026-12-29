@@ -4,11 +4,12 @@ export default defineConfig({
   testDir: "./tests/e2e",
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
-  retries: process.env.CI ? 2 : 0,
+  retries: process.env.CI ? 1 : 0,
   workers: 1,
+  timeout: 45_000,
   reporter: "list",
   use: {
-    baseURL: "http://localhost:5173",
+    baseURL: "http://127.0.0.1:4173",
     trace: "on-first-retry",
   },
   projects: [
@@ -18,8 +19,9 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "npm run dev",
-    url: "http://localhost:5173",
-    reuseExistingServer: !process.env.CI,
+    command: "node scripts/e2e-server.ts",
+    url: "http://127.0.0.1:4173/api/health",
+    reuseExistingServer: false,
+    timeout: 60_000,
   },
 });

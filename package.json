@@ -8,11 +8,12 @@
     "build": "vite build",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:e2e": "playwright test",
     "cf-typegen": "wrangler types",
     "db:migrate:local": "wrangler d1 migrations apply holt-village-boules-db --local",
     "seed:admin": "node scripts/seed-admin.ts",
     "deploy:production": "npx wrangler d1 migrations apply holt-village-boules-db --remote && npx wrangler deploy",
-    "check": "tsc --noEmit && npm run test && npm run build"
+    "check": "tsc --noEmit && npm run test && npm run build && npm run test:e2e"
   },
   "dependencies": {
     "@hono/zod-validator": "^0.9.2",

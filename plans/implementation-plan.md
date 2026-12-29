@@ -704,10 +704,10 @@ Execute these phases in order. Do not advance to the next phase until all accept
 - [x] **Done when:** Each role sees and can perform only its authorized workflows; errors and conflicts are clearly surfaced in the UI.
 
 ### Phase 7 — End-to-End Verification, Documentation & Deployment Readiness
-- [ ] Write and run Playwright E2E suite (`tests/e2e/tournament-flow.spec.ts`) covering all 3 admin roles, live multi-tab WebSocket updates, concurrency conflicts, and mobile responsiveness.
-- [ ] Update `README.md` with local development commands, Cloudflare Workers Builds GitHub auto-deploy steps (D1/KV provisioning, Build/Deploy commands, Dashboard secrets), seeding instructions, Google Sheets Mirror setup (`scripts/google-sheets-sync.gs` + `SHEETS_WEBHOOK_URL`/`SHEETS_SYNC_SECRET`), and rollback commands.
-- [ ] Verify production build (`npm run build`), type-check (`tsc --noEmit`), and all automated test suites pass with zero errors.
-- [ ] **Done when:** `npm run check` (typecheck + unit + integration + e2e + production build) exits `0`.
+- [x] Write and run Playwright E2E suite (`tests/e2e/tournament-flow.spec.ts`) covering all 3 admin roles, live multi-tab WebSocket updates, concurrency conflicts, and mobile responsiveness.
+- [x] Update `README.md` with local development commands, Cloudflare Workers Builds GitHub auto-deploy steps (D1/KV provisioning, Build/Deploy commands, Dashboard secrets), seeding instructions, Google Sheets Mirror setup (`scripts/google-sheets-sync.gs` + `SHEETS_WEBHOOK_URL`/`SHEETS_SYNC_SECRET`), and rollback commands.
+- [x] Verify production build (`npm run build`), type-check (`tsc --noEmit`), and all automated test suites pass with zero errors.
+- [x] **Done when:** `npm run check` (typecheck + unit + integration + e2e + production build) exits `0`.
 
 ---
 
