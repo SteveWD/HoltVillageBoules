@@ -1,0 +1,123 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "title": "SuperAdmin Persona",
+    "description": "The story map for the SuperAdmin Persona of the Holt Village Boules Tournament",
+    "storyIdPrefix": "SA",
+    "nextStoryNumber": 7,
+    "updatedAt": "2026-12-30T16:44:09.100Z"
+  },
+  "personas": [
+    {
+      "id": "PER-01",
+      "name": "Superadmin",
+      "description": "The Superadmin is responsible for making sure that the app is up and running, the Teams are entered, pitches are assigned to matches and the Referees have matches assigned to them",
+      "color": "#ef4444"
+    }
+  ],
+  "activities": [],
+  "steps": [
+    {
+      "id": "STEP-01",
+      "title": "Login",
+      "description": "The Superadmin needs to be able to login to the app"
+    },
+    {
+      "id": "STEP-02",
+      "title": "Setup Referees",
+      "description": "The Referees should be registered and assigned to matches"
+    },
+    {
+      "id": "STEP-03",
+      "title": "Setup Pitches",
+      "description": "The pitches need to entered and added to matches within the bracket"
+    },
+    {
+      "id": "STEP-04",
+      "title": "Add Teams",
+      "description": "The Superadmin needs to add Teams to the bracket"
+    }
+  ],
+  "releases": [
+    {
+      "id": "REL-01",
+      "title": "MVP",
+      "description": "Minimum viable release",
+      "color": "#2563eb"
+    },
+    {
+      "id": "REL-02",
+      "title": "Release 2",
+      "color": "#0d9488"
+    }
+  ],
+  "stories": [
+    {
+      "id": "SA-001",
+      "stepId": "STEP-01",
+      "releaseId": "REL-01",
+      "title": "Login with email and password",
+      "description": "As a Superadmin I need to be able to login to the app with a valid email and password so that I have access to the parts of the app that I need to so that the tournament can be run.",
+      "acceptanceCriteria": [
+        "If a valid email and password is entered the Superadmin must be logged in with the appropriate rights",
+        "If an invalid email and password is entered the Superadmin must not be logged in"
+      ]
+    },
+    {
+      "id": "SA-002",
+      "stepId": "STEP-02",
+      "releaseId": "REL-01",
+      "title": "Add a Referee to the system",
+      "description": "As a Superadmin I must be able to add a Referee to the system so that they can be assigned to matches and pitches",
+      "acceptanceCriteria": [
+        "A new Referee can be added with a unique username and email.  A default password should also be setup so that the Referee can login"
+      ]
+    },
+    {
+      "id": "SA-003",
+      "stepId": "STEP-03",
+      "releaseId": "REL-01",
+      "title": "Add a Pitch to the system",
+      "description": "As a Superadmin I need to be able to add a pitch to the system so that it can be assigned to a match",
+      "acceptanceCriteria": [
+        "A unique pitch name can be added to the system",
+        "An existing pitch can be renamed"
+      ]
+    },
+    {
+      "id": "SA-004",
+      "stepId": "STEP-03",
+      "releaseId": "REL-01",
+      "title": "Assign a Pitch to a Match",
+      "description": "As a Superadmin I need to be able to assign a pitch to a match so that the Teams know where to go",
+      "acceptanceCriteria": [
+        "A pitch must be assigned and viewable to any non logged in user",
+        "A pitch can be changed on a match so long as the match has not been marked as in progress by the Referee"
+      ]
+    },
+    {
+      "id": "SA-005",
+      "stepId": "STEP-03",
+      "releaseId": "REL-01",
+      "title": "Assign a Referee to a Pitch",
+      "description": "As a Superadmin I need to be able to assign a Referee to a pitch so that the Referee knows where they should be during the tournament.",
+      "acceptanceCriteria": [
+        "Each Referee should be assigned to a single pitch",
+        "A Referee can be unselected from a pitch",
+        "Only Referees that are not allocated to a pitch should be able to be assigned to a pitch"
+      ]
+    },
+    {
+      "id": "SA-006",
+      "stepId": "STEP-04",
+      "releaseId": "REL-01",
+      "title": "Add Team to the bracket",
+      "description": "As a Superadmin I need to be able to add a Team to the bracket so that they can take part in the tournament",
+      "acceptanceCriteria": [
+        "Team can be added to the bracket with a unique name",
+        "Once a team is added to the bracket it should be visible by any non logged in user",
+        "Once a team has been added to the bracket their name can be altered"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,100 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "title": "Holt Boules - Player Persona",
+    "description": "This is the story map for the not logged in players that are competing in the Holt Village Boules Tournament",
+    "storyIdPrefix": "ST",
+    "nextStoryNumber": 6,
+    "updatedAt": "2026-12-30T14:45:29.999Z"
+  },
+  "personas": [
+    {
+      "id": "PER-01",
+      "name": "Player",
+      "description": "A player is someone who is not logged into the website but is able to view the website to be able to see which team they are playing and where they need to be.",
+      "color": "#3b82f6"
+    }
+  ],
+  "activities": [],
+  "steps": [
+    {
+      "id": "STEP-01",
+      "title": "Open Website",
+      "description": "The User loads the website"
+    },
+    {
+      "id": "STEP-02",
+      "title": "Find Team in Bracket",
+      "description": "The User finds their team within the bracket"
+    },
+    {
+      "id": "STEP-03",
+      "title": "Follow Team Scores",
+      "description": "The User checks their team scores within the bracket"
+    }
+  ],
+  "releases": [
+    {
+      "id": "REL-01",
+      "title": "MVP",
+      "description": "Minimum viable release"
+    },
+    {
+      "id": "REL-02",
+      "title": "Release 2"
+    }
+  ],
+  "stories": [
+    {
+      "id": "ST-001",
+      "stepId": "STEP-01",
+      "releaseId": "REL-01",
+      "title": "User loads the website",
+      "description": "As a Player I need to be able to load the website and not have to log in so that I can see the bracket.",
+      "acceptanceCriteria": [
+        "Website loads on mobile phone and bracket is visible"
+      ]
+    },
+    {
+      "id": "ST-002",
+      "stepId": "STEP-02",
+      "releaseId": "REL-01",
+      "title": "Search for a Team Name",
+      "description": "As a Player I need to be able to search for my team so that I can see where I need to be to be able to play in the tournament.",
+      "acceptanceCriteria": [
+        "Search for a name that exists within the bracket that is highlighted",
+        "Search for a name that does not exist within the bracket and display a suitable message"
+      ]
+    },
+    {
+      "id": "ST-005",
+      "stepId": "STEP-02",
+      "releaseId": "REL-01",
+      "title": "Show the Next Match",
+      "description": "As a Player I need to be able to know which is the next match that I am to play in and on which pitch that should be.",
+      "acceptanceCriteria": [
+        "The next match that is not concluded is highlighted to the user"
+      ]
+    },
+    {
+      "id": "ST-003",
+      "stepId": "STEP-03",
+      "releaseId": "REL-01",
+      "title": "Show Team Route to the Final",
+      "description": "As a Player I want to be able to see my potential route to the final so that I know who I could be up against",
+      "acceptanceCriteria": [
+        "Once a team has been selected the route through to the final is highlighted to the user"
+      ]
+    },
+    {
+      "id": "ST-004",
+      "stepId": "STEP-03",
+      "releaseId": "REL-01",
+      "title": "Find Where the Team is Playing",
+      "description": "As a Player I need to be able to find out which pitches I should be playing on so that I can be in the right place at the right time",
+      "acceptanceCriteria": [
+        "The pitch that is associated with each round is highlighted to the user"
+      ]
+    }
+  ]
+}

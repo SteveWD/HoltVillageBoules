@@ -1,0 +1,118 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "title": "Referee Persona",
+    "description": "This story map defines the basic flow of how the Referee persona uses the application",
+    "storyIdPrefix": "RE",
+    "nextStoryNumber": 7,
+    "updatedAt": "2026-12-30T16:46:33.687Z"
+  },
+  "personas": [
+    {
+      "id": "PER-01",
+      "name": "Referee",
+      "description": "The Referee is responsible for inputting the scores on their pitches for the matches that they are responsible for",
+      "color": "#10b981"
+    }
+  ],
+  "activities": [],
+  "steps": [
+    {
+      "id": "STEP-01",
+      "title": "Login to Website",
+      "description": "The Referee must login to get special rights"
+    },
+    {
+      "id": "STEP-02",
+      "title": "Find Which Matches Are Mine",
+      "description": "The Referee needs to be able to see which matches they are responsible for"
+    },
+    {
+      "id": "STEP-03",
+      "title": "Run Matches",
+      "description": "The Referee must be able to run the match that they are responsible for"
+    }
+  ],
+  "releases": [
+    {
+      "id": "REL-01",
+      "title": "MVP",
+      "description": "Minimum viable release",
+      "color": "#2563eb"
+    },
+    {
+      "id": "REL-02",
+      "title": "Release 2",
+      "color": "#0d9488"
+    }
+  ],
+  "stories": [
+    {
+      "id": "RE-001",
+      "stepId": "STEP-01",
+      "releaseId": "REL-01",
+      "title": "Login via Username and Password",
+      "description": "As a Referee I need to be able to login to the website so I have the appropriate access rights to be able to input scores.",
+      "acceptanceCriteria": [
+        "Using a valid email and password to login the user can see what their admin level allows them",
+        "Using a valid email and password to login the user is able to see their username as logged in",
+        "If an invalid email and password is used the user is not logged in"
+      ]
+    },
+    {
+      "id": "RE-002",
+      "stepId": "STEP-02",
+      "releaseId": "REL-01",
+      "title": "Highlight My Matches",
+      "description": "As a Referee I need to be able to see which matches I am responsible for refereeing so that I can gather the teams and be in the appropriate place at the right time.",
+      "acceptanceCriteria": [
+        "Once logged in the matches that user are responsible for are highlighted to the user"
+      ]
+    },
+    {
+      "id": "RE-003",
+      "stepId": "STEP-02",
+      "releaseId": "REL-01",
+      "title": "Identify Pitches",
+      "description": "As a Referee I need to be able to see which pitch(es) I am responsible for so that I can make sure that I am in the right place at the right time",
+      "acceptanceCriteria": [
+        "The pitch(es) that the logged in user is repsonsible for must be highlighted to the user"
+      ]
+    },
+    {
+      "id": "RE-004",
+      "stepId": "STEP-03",
+      "releaseId": "REL-01",
+      "title": "Start the Match",
+      "description": "As a Referee I need to be able to show that a match is in progress so that players are able to know that they are required and others know that the game is in progress",
+      "acceptanceCriteria": [
+        "Once the Referee has marked the game as in progress this should be able to be seen by all non logged in users",
+        "The Refereee should be able to pause the match and it be marked successfully and be visible to all non logged in users",
+        "Once a Referee has started one match they should not be able to start a different match"
+      ]
+    },
+    {
+      "id": "RE-005",
+      "stepId": "STEP-03",
+      "releaseId": "REL-01",
+      "title": "Add Scores",
+      "description": "As a Referee I need to be able to add scores to a match so that the Players can see what has happened and the successful Team can move onto the next stage",
+      "acceptanceCriteria": [
+        "The Referee can add scores to the match and these are visible to other users",
+        "The Referee can ammend scores to the match and these are visible to other users"
+      ]
+    },
+    {
+      "id": "RE-006",
+      "stepId": "STEP-03",
+      "releaseId": "REL-01",
+      "title": "End the Match",
+      "description": "As a Referee I need to be able to mark the match as finished so that the scores are finalised and the winning team can progress through the tournament.",
+      "acceptanceCriteria": [
+        "If the match has not been started then the Referee cannot mark the match as ended",
+        "Once the match has been marked as started and scores have been input for the match the Referee must be able to end the match and the winning team progress",
+        "Once the match has been marked as ended the Referee must be able to ammend the scores if required and mark the match as ended a second time"
+      ]
+    }
+  ]
+}
