@@ -201,7 +201,10 @@ export function AdminPortal({
             <ScoreAdminPanel
               currentUser={user}
               snapshot={snapshot}
-              onDataChanged={onDataChanged}
+              onDataChanged={() => {
+                onDataChanged();
+                void refreshUser();
+              }}
             />
           ) : (
             <div className="rounded-2xl border border-stone-300 bg-white p-8 text-center text-sm font-semibold text-slate-600">

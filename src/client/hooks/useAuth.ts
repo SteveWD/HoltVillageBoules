@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AuthUser } from "../../shared/types";
 import {
   ApiError,
@@ -23,19 +23,23 @@ export interface UseAuthResult {
 export function useAuth(enabled: boolean): UseAuthResult {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(enabled);
+  const hasLoadedOnceRef = useRef(false);
 
   const refreshUser = useCallback(async () => {
-    setIsLoading(true);
+    if (!hasLoadedOnceRef.current) {
+      setIsLoading(true);
+    }
     try {
       const me = await fetchMe();
       setUser(me);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setUser(null);
-      } else {
+      } else if (!hasLoadedOnceRef.current) {
         setUser(null);
       }
     } finally {
+      hasLoadedOnceRef.current = true;
       setIsLoading(false);
     }
   }, []);

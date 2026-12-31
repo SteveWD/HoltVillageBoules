@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -66,6 +66,7 @@ const ROUNDS: readonly RoundNumber[] = [1, 2, 3, 4, 5, 6];
 
 interface MatchModalDraft {
   matchId: string;
+  match: PublicMatch;
   expectedVersion: number;
   scoreA: string;
   scoreB: string;
@@ -140,6 +141,9 @@ export function ScoreAdminPanel({
 
   // Top-level success toast
   const [notice, setNotice] = useState<string | null>(null);
+
+  // Preserve Start Match Idempotency-Key across retries on dropped mobile signal
+  const startIdempotencyKeysRef = useRef<Map<string, string>>(new Map());
 
   const teamById = useMemo(
     () => new Map<string, PublicTeam>(snapshot.teams.map((t) => [t.id, t])),
@@ -257,6 +261,7 @@ export function ScoreAdminPanel({
   const openMatchModal = (match: PublicMatch) => {
     setDraft({
       matchId: match.id,
+      match,
       expectedVersion: match.version,
       scoreA: match.scoreA !== null ? String(match.scoreA) : "0",
       scoreB: match.scoreB !== null ? String(match.scoreB) : "0",
@@ -329,12 +334,20 @@ export function ScoreAdminPanel({
   const handleStartMatch = async (match: PublicMatch) => {
     setStartingMatchId(match.id);
     setTopError(null);
+    const cacheKey = `${match.id}:${match.version}`;
+    let idempotencyKey = startIdempotencyKeysRef.current.get(cacheKey);
+    if (!idempotencyKey) {
+      idempotencyKey = createIdempotencyKey();
+      startIdempotencyKeysRef.current.set(cacheKey, idempotencyKey);
+    }
+
     try {
       const res = await startMatchRequest(
         match.id,
         match.version,
-        createIdempotencyKey(),
+        idempotencyKey,
       );
+      startIdempotencyKeysRef.current.delete(cacheKey);
       const pitchName = match.pitchId
         ? (pitchNameById.get(match.pitchId) ?? "assigned pitch")
         : "pitch";
@@ -344,16 +357,28 @@ export function ScoreAdminPanel({
       openMatchModal(res.match);
     } catch (err) {
       if (err instanceof ApiError) {
+        if (!err.isNetworkError) {
+          startIdempotencyKeysRef.current.delete(cacheKey);
+        }
         setTopError(err.message);
       } else {
-        setTopError("Unable to start match. Please check your connection and retry.");
+        setTopError(
+          "Unable to start match. Please check your connection and retry.",
+        );
       }
     } finally {
       setStartingMatchId(null);
     }
   };
 
-  const activeMatch = draft ? (matchById.get(draft.matchId) ?? null) : null;
+  const activeMatch = useMemo(() => {
+    if (!draft) return null;
+    const fromSnapshot = matchById.get(draft.matchId) ?? null;
+    if (!fromSnapshot) return draft.match;
+    return fromSnapshot.version >= draft.match.version
+      ? fromSnapshot
+      : draft.match;
+  }, [draft, matchById]);
   const activeTeamA = activeMatch?.teamAId
     ? (teamById.get(activeMatch.teamAId) ?? null)
     : null;
@@ -452,6 +477,7 @@ export function ScoreAdminPanel({
         prev
           ? {
               ...prev,
+              match: res.match,
               expectedVersion: res.match.version,
               liveKey: createIdempotencyKey(),
               endKey: createIdempotencyKey(),
@@ -486,6 +512,7 @@ export function ScoreAdminPanel({
         prev
           ? {
               ...prev,
+              match: res.match,
               expectedVersion: res.match.version,
               pauseKey: createIdempotencyKey(),
               resumeKey: createIdempotencyKey(),
@@ -518,6 +545,7 @@ export function ScoreAdminPanel({
         prev
           ? {
               ...prev,
+              match: res.match,
               expectedVersion: res.match.version,
               pauseKey: createIdempotencyKey(),
               resumeKey: createIdempotencyKey(),
@@ -632,6 +660,7 @@ export function ScoreAdminPanel({
     if (!conflict || !draft) return;
     setDraft({
       ...draft,
+      match: conflict.latestMatch,
       expectedVersion: conflict.latestMatch.version,
       scoreA:
         conflict.latestMatch.scoreA !== null
@@ -1554,6 +1583,18 @@ export function ScoreAdminPanel({
                 {conflict.action === "undo" ? (
                   <p className="mt-2 text-sm font-bold text-rose-900">
                     Clear / Undo Score
+                  </p>
+                ) : conflict.action === "pause" ? (
+                  <p className="mt-2 text-sm font-bold text-amber-950">
+                    Pause Match
+                  </p>
+                ) : conflict.action === "resume" ? (
+                  <p className="mt-2 text-sm font-bold text-amber-950">
+                    Resume Match
+                  </p>
+                ) : conflict.action === "start" ? (
+                  <p className="mt-2 text-sm font-bold text-emerald-950">
+                    Start Match
                   </p>
                 ) : (
                   <div className="mt-2 space-y-1 text-sm font-bold text-slate-950">
