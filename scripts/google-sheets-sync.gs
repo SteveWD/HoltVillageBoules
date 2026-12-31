@@ -66,12 +66,13 @@ function setupTabs() {
   var matchesSheet = getOrCreateSheet_(ss, "Matches");
   if (matchesSheet.getRange("A1").getValue() === "") {
     matchesSheet
-      .getRange("A1:K1")
+      .getRange("A1:L1")
       .setValues([
         [
           "Match #",
           "Round",
           "Match ID",
+          "Pitch",
           "Team A",
           "Score A",
           "Score B",
@@ -234,6 +235,12 @@ function applySnapshotWithLock_(snapshot, sourceLabel) {
       teamsBySlot[teams[i].slotNumber] = teams[i];
     }
 
+    var pitchNameById = {};
+    var pitches = snapshot.pitches || [];
+    for (var p = 0; p < pitches.length; p++) {
+      pitchNameById[pitches[p].id] = pitches[p].name;
+    }
+
     // 1. Write Teams tab (64 Round 1 slots)
     var teamRows = [];
     for (var slot = 1; slot <= 64; slot++) {
@@ -255,6 +262,8 @@ function applySnapshotWithLock_(snapshot, sourceLabel) {
     var matchRows = [];
     for (var j = 0; j < matches.length; j++) {
       var m = matches[j];
+      var pitchName =
+        m.pitchId && pitchNameById[m.pitchId] ? pitchNameById[m.pitchId] : "";
       var teamA = m.teamAId && teamsById[m.teamAId] ? teamsById[m.teamAId].name : "";
       var teamB = m.teamBId && teamsById[m.teamBId] ? teamsById[m.teamBId].name : "";
       var winner =
@@ -269,6 +278,7 @@ function applySnapshotWithLock_(snapshot, sourceLabel) {
         m.matchNumber,
         ROUND_NAMES[m.round] || "Round " + m.round,
         m.id,
+        sanitizeSheetCell_(pitchName),
         sanitizeSheetCell_(teamA),
         m.scoreA === null || m.scoreA === undefined ? "" : m.scoreA,
         m.scoreB === null || m.scoreB === undefined ? "" : m.scoreB,
@@ -282,7 +292,7 @@ function applySnapshotWithLock_(snapshot, sourceLabel) {
 
     var matchesSheet = getOrCreateSheet_(ss, "Matches");
     if (matchRows.length > 0) {
-      matchesSheet.getRange(2, 1, matchRows.length, 11).setValues(matchRows);
+      matchesSheet.getRange(2, 1, matchRows.length, 12).setValues(matchRows);
     }
 
     // 3. Mirror raw scores into Continue_Offline (only while sync is NOT paused)
@@ -316,12 +326,13 @@ function applySnapshotWithLock_(snapshot, sourceLabel) {
  */
 function initializeContinueOfflineTab_(sheet) {
   sheet
-    .getRange("A1:J1")
+    .getRange("A1:K1")
     .setValues([
       [
         "Match #",
         "Round",
         "Match ID",
+        "Pitch",
         "Team A",
         "Score A",
         "Score B",
@@ -338,57 +349,58 @@ function initializeContinueOfflineTab_(sheet) {
   for (var row = 2; row <= 64; row++) {
     var matchNum = row - 1;
     var winnerFormula =
-      '=IF(AND(ISBLANK(E' +
+      '=IF(AND(ISBLANK(F' +
       row +
-      '),ISBLANK(F' +
+      '),ISBLANK(G' +
       row +
-      ')),IF(AND(D' +
+      ')),IF(AND(E' +
       row +
-      '<>"",OR(G' +
+      '<>"",OR(H' +
       row +
-      '="BYE",LEFT(G' +
+      '="BYE",LEFT(H' +
       row +
-      ',5)="BYE #")),D' +
+      ',5)="BYE #")),E' +
       row +
-      ',IF(AND(G' +
+      ',IF(AND(H' +
       row +
-      '<>"",OR(D' +
+      '<>"",OR(E' +
       row +
-      '="BYE",LEFT(D' +
+      '="BYE",LEFT(E' +
       row +
-      ',5)="BYE #")),G' +
+      ',5)="BYE #")),H' +
       row +
-      ',"")),IF(OR(ISBLANK(E' +
+      ',"")),IF(OR(ISBLANK(F' +
       row +
-      '),ISBLANK(F' +
+      '),ISBLANK(G' +
       row +
-      ')),"",IF(E' +
+      ')),"",IF(F' +
+      row +
+      '>G' +
+      row +
+      ',E' +
+      row +
+      ',IF(G' +
       row +
       '>F' +
       row +
-      ',D' +
-      row +
-      ',IF(F' +
-      row +
-      '>E' +
-      row +
-      ',G' +
+      ',H' +
       row +
       ',"TIE"))))';
 
-    // Rounds 2..6 (match numbers 33..63) reference their two child match winners in column H
+    // Rounds 2..6 (match numbers 33..63) reference their two child match winners in column I
     var teamAFormula = "";
     var teamBFormula = "";
     if (matchNum >= 33) {
       var childOffset = matchNum - 33;
       var childRowA = 2 + childOffset * 2;
       var childRowB = 3 + childOffset * 2;
-      teamAFormula = "=H" + childRowA;
-      teamBFormula = "=H" + childRowB;
+      teamAFormula = "=I" + childRowA;
+      teamBFormula = "=I" + childRowB;
     }
 
     formulas.push([
       matchNum,
+      "",
       "",
       "",
       teamAFormula,
@@ -400,7 +412,7 @@ function initializeContinueOfflineTab_(sheet) {
       "",
     ]);
   }
-  sheet.getRange(2, 1, 63, 10).setValues(formulas);
+  sheet.getRange(2, 1, 63, 11).setValues(formulas);
 }
 
 function syncContinueOfflineValues_(sheet, matchRows) {
@@ -419,22 +431,22 @@ function syncContinueOfflineValues_(sheet, matchRows) {
 
   for (var i = 0; i < matchRows.length; i++) {
     var m = matchRows[i];
-    metaCols.push([m[0], m[1], m[2]]);
-    scoreCols.push([m[4], m[5]]);
-    feedsCols.push([m[9]]);
+    metaCols.push([m[0], m[1], m[2], m[3]]);
+    scoreCols.push([m[5], m[6]]);
+    feedsCols.push([m[10]]);
     if (i < 32) {
-      r1TeamA.push([m[3]]);
-      r1TeamB.push([m[6]]);
+      r1TeamA.push([m[4]]);
+      r1TeamB.push([m[7]]);
     }
   }
 
-  sheet.getRange(2, 1, metaCols.length, 3).setValues(metaCols);
+  sheet.getRange(2, 1, metaCols.length, 4).setValues(metaCols);
   if (r1TeamA.length > 0) {
-    sheet.getRange(2, 4, r1TeamA.length, 1).setValues(r1TeamA);
-    sheet.getRange(2, 7, r1TeamB.length, 1).setValues(r1TeamB);
+    sheet.getRange(2, 5, r1TeamA.length, 1).setValues(r1TeamA);
+    sheet.getRange(2, 8, r1TeamB.length, 1).setValues(r1TeamB);
   }
-  sheet.getRange(2, 5, scoreCols.length, 2).setValues(scoreCols);
-  sheet.getRange(2, 9, feedsCols.length, 1).setValues(feedsCols);
+  sheet.getRange(2, 6, scoreCols.length, 2).setValues(scoreCols);
+  sheet.getRange(2, 10, feedsCols.length, 1).setValues(feedsCols);
 }
 
 function markOffline_(reason) {

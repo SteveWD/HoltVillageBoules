@@ -5,6 +5,7 @@ import { csrfProtection, type AppEnv } from "./auth/middleware";
 import { KV_LATEST_SNAPSHOT_KEY } from "./publish";
 import { adminRoutes } from "./routes/admin";
 import { authRoutes } from "./routes/auth";
+import { pitchRoutes } from "./routes/pitches";
 import { publicRoutes } from "./routes/public";
 import { scoreRoutes } from "./routes/scores";
 import { teamRoutes } from "./routes/teams";
@@ -103,6 +104,7 @@ app.get("/api/health", async (c) => {
 
 app.route("/api/public", publicRoutes);
 app.route("/api/auth", authRoutes);
+app.route("/api/pitches", pitchRoutes);
 app.route("/api/teams", teamRoutes);
 app.route("/api/scores", scoreRoutes);
 app.route("/api/admin", adminRoutes);

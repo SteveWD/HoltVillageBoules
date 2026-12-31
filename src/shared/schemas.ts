@@ -550,6 +550,8 @@ export const tournamentBackupSchema = z
     const matchIds = new Set<string>();
     const matchNumbers = new Set<number>();
     const roundPositions = new Set<string>();
+    const activePitchIds = new Set<string>();
+    const activeRefereeIds = new Set<string>();
     for (const match of backup.matches) {
       if (match.tournamentId !== backup.tournament.id) {
         ctx.addIssue({
@@ -630,6 +632,28 @@ export const tournamentBackupSchema = z
           message: `Match ${match.id} references unknown winnerTeamId ${match.winnerTeamId}`,
           path: ["matches"],
         });
+      }
+      if (match.status === "in_progress") {
+        if (match.pitchId) {
+          if (activePitchIds.has(match.pitchId)) {
+            ctx.addIssue({
+              code: "custom",
+              message: `Multiple in_progress matches assigned to pitchId ${match.pitchId}`,
+              path: ["matches"],
+            });
+          }
+          activePitchIds.add(match.pitchId);
+        }
+        if (match.startedByUserId) {
+          if (activeRefereeIds.has(match.startedByUserId)) {
+            ctx.addIssue({
+              code: "custom",
+              message: `Multiple in_progress matches active for startedByUserId ${match.startedByUserId}`,
+              path: ["matches"],
+            });
+          }
+          activeRefereeIds.add(match.startedByUserId);
+        }
       }
     }
   });

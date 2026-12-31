@@ -1,6 +1,11 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import type { LiveWsMessage, PublicSnapshot } from "../../src/shared/types";
+import type {
+  AdminPitch,
+  LiveWsMessage,
+  PublicMatch,
+  PublicSnapshot,
+} from "../../src/shared/types";
 import type { WorkerEnv } from "../../src/worker/env";
 import { publishAfterCommit } from "../../src/worker/publish";
 import {
@@ -26,17 +31,44 @@ function waitForNextWsMessage(ws: WebSocket, timeoutMs = 3000): Promise<string> 
 }
 
 describe("Resilience: DO->D1->KV Fallback, WebSockets, ETag/304, CSV Sanitization & Webhook Isolation", () => {
+  let superCookie: string;
   let teamCookie: string;
   let scoreCookie: string;
+  let pitch1Id: string;
 
   beforeAll(async () => {
     await seedTestDatabase();
+    superCookie = (
+      await loginAs(SEED_USERS.superAdmin.email, SEED_USERS.superAdmin.password)
+    ).cookie;
     teamCookie = (
       await loginAs(SEED_USERS.teamAdmin.email, SEED_USERS.teamAdmin.password)
     ).cookie;
     scoreCookie = (
       await loginAs(SEED_USERS.scoreAdmin.email, SEED_USERS.scoreAdmin.password)
     ).cookie;
+
+    const p1Res = await apiRequest("/api/pitches", {
+      method: "POST",
+      cookie: superCookie,
+      body: { name: "Pitch 1" },
+    });
+    expect(p1Res.status).toBe(201);
+    const p1 = ((await p1Res.json()) as { pitch: AdminPitch }).pitch;
+    pitch1Id = p1.id;
+
+    expect(
+      (
+        await apiRequest(`/api/pitches/${pitch1Id}/referee`, {
+          method: "PUT",
+          cookie: superCookie,
+          body: {
+            refereeUserId: SEED_USERS.scoreAdmin.id,
+            expectedVersion: p1.version,
+          },
+        })
+      ).status,
+    ).toBe(200);
   });
 
   it("streams initial snapshot on WebSocket connect, auto-responds ping->pong, and broadcasts score commits live", async () => {
@@ -59,6 +91,23 @@ describe("Resilience: DO->D1->KV Fallback, WebSockets, ETag/304, CSV Sanitizatio
         })
       ).status,
     ).toBe(201);
+
+    // Assign Pitch 1 to R1-M01 so scoreAdmin can start and score it live
+    const preSnap = (await (
+      await apiRequest("/api/public/tournament", {
+        headers: { "Cache-Control": "no-cache" },
+      })
+    ).json()) as PublicSnapshot;
+    const preR1 = preSnap.matches.find((m) => m.id === "R1-M01")!;
+    expect(
+      (
+        await apiRequest("/api/pitches/matches/R1-M01", {
+          method: "PUT",
+          cookie: superCookie,
+          body: { pitchId: pitch1Id, expectedVersion: preR1.version },
+        })
+      ).status,
+    ).toBe(200);
 
     // Connect WebSocket client to /api/public/live
     const wsRes = await apiRequest("/api/public/live", {
@@ -83,19 +132,38 @@ describe("Resilience: DO->D1->KV Fallback, WebSockets, ETag/304, CSV Sanitizatio
     ws!.send("ping");
     expect(await pongPromise).toBe("pong");
 
-    // 3. Score R1-M01 -> connected WebSocket receives instant broadcast with revision + 1
-    const broadcastPromise = waitForNextWsMessage(ws!);
-    const scoreRes = await apiRequest("/api/scores/matches/R1-M01", {
-      method: "PUT",
+    // 3. Start R1-M01 -> connected WebSocket receives instant in_progress broadcast
+    const startBroadcastPromise = waitForNextWsMessage(ws!);
+    const startRes = await apiRequest("/api/scores/matches/R1-M01/start", {
+      method: "POST",
       cookie: scoreCookie,
-      body: { scoreA: 13, scoreB: 4, expectedVersion: r1m01.version },
+      body: { expectedVersion: r1m01.version },
+    });
+    expect(startRes.status).toBe(200);
+    const startedMatch = ((await startRes.json()) as { match: PublicMatch })
+      .match;
+
+    const startFrame = JSON.parse(await startBroadcastPromise) as LiveWsMessage;
+    expect(startFrame.type).toBe("snapshot");
+    if (startFrame.type !== "snapshot") return;
+    expect(startFrame.revision).toBe(startRevision + 1);
+    expect(
+      startFrame.data.matches.find((m) => m.id === "R1-M01")?.status,
+    ).toBe("in_progress");
+
+    // 4. End R1-M01 -> connected WebSocket receives instant broadcast with final score
+    const broadcastPromise = waitForNextWsMessage(ws!);
+    const scoreRes = await apiRequest("/api/scores/matches/R1-M01/end", {
+      method: "POST",
+      cookie: scoreCookie,
+      body: { scoreA: 13, scoreB: 4, expectedVersion: startedMatch.version },
     });
     expect(scoreRes.status).toBe(200);
 
     const broadcastFrame = JSON.parse(await broadcastPromise) as LiveWsMessage;
     expect(broadcastFrame.type).toBe("snapshot");
     if (broadcastFrame.type !== "snapshot") return;
-    expect(broadcastFrame.revision).toBe(startRevision + 1);
+    expect(broadcastFrame.revision).toBe(startRevision + 2);
     expect(
       broadcastFrame.data.matches.find((m) => m.id === "R1-M01")?.scoreA,
     ).toBe(13);
@@ -242,6 +310,8 @@ describe("Resilience: DO->D1->KV Fallback, WebSockets, ETag/304, CSV Sanitizatio
     expect(teamsCsv).toContain("'@SUM(A1:A9)");
     expect(teamsCsv).not.toContain("SECRET_SHOULD_NOT_EXPORT");
 
+    expect(matchesCsv).toContain("Match ID,Pitch,Team A");
+    expect(matchesCsv).toContain("R1-M01,Pitch 1,Live Team A");
     expect(matchesCsv).toContain("\"'=HYPERLINK(\"\"http://evil\"\",\"\"Click\"\")\"");
     expect(matchesCsv).toContain("'@SUM(A1:A9)");
   });

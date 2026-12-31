@@ -76,12 +76,16 @@ export function buildMatchesCsv(snapshot: PublicSnapshot): string {
   const teamById = new Map<string, PublicTeam>(
     snapshot.teams.map((t) => [t.id, t]),
   );
+  const pitchNameById = new Map<string, string>(
+    (snapshot.pitches ?? []).map((p) => [p.id, p.name]),
+  );
 
   const header = [
     "Match #",
     "Round",
     "Round Name",
     "Match ID",
+    "Pitch",
     "Team A",
     "Score A",
     "Score B",
@@ -99,6 +103,7 @@ export function buildMatchesCsv(snapshot: PublicSnapshot): string {
   );
 
   for (const m of sortedMatches) {
+    const pitchName = m.pitchId ? (pitchNameById.get(m.pitchId) ?? "") : "";
     const teamAName = m.teamAId ? (teamById.get(m.teamAId)?.name ?? "") : "";
     const teamBName = m.teamBId ? (teamById.get(m.teamBId)?.name ?? "") : "";
     const winnerName = m.winnerTeamId
@@ -114,6 +119,7 @@ export function buildMatchesCsv(snapshot: PublicSnapshot): string {
         m.round,
         ROUND_NAMES[m.round],
         m.id,
+        pitchName,
         teamAName,
         m.scoreA ?? "",
         m.scoreB ?? "",

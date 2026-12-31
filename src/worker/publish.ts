@@ -43,14 +43,16 @@ export async function purgePublicEdgeCaches(origin: string): Promise<void> {
  * Post-commit publish pipeline:
  *  1. Strongly consistent Durable Object publish + WebSocket fan-out (awaited inline)
  *  2. Edge cache invalidation for public endpoints (awaited inline, <1 ms)
- *  3. Async error-safe single-key KV backup (`snapshot:latest`, 1 write per mutation)
+ *  3. Async error-safe single-key KV backup (`snapshot:latest`, skipped on high-frequency
+ *     live-score updates via `skipKv: true` to stay well under Cloudflare Free Tier's
+ *     1,000 KV writes/day limit)
  *  4. Async error-safe optional Google Sheets webhook POST (secret in JSON body)
  */
 export async function publishAfterCommit(
   env: WorkerEnv,
   ctx: WaitUntilContext | null,
   snapshot: PublicSnapshot,
-  options?: { force?: boolean; origin?: string },
+  options?: { force?: boolean; origin?: string; skipKv?: boolean },
 ): Promise<void> {
   // 1. Strongly consistent DO publish + live WebSocket broadcast
   try {
@@ -71,27 +73,33 @@ export async function publishAfterCommit(
     await purgePublicEdgeCaches(options.origin);
   }
 
-  const snapshotJson = JSON.stringify(snapshot);
+  const tasks: Array<Promise<unknown>> = [];
 
   // 3. Single-key KV disaster-recovery snapshot backup (never blocks/breaks admin writes)
-  const kvTask = (async () => {
-    try {
-      await env.SNAPSHOT_KV.put(KV_LATEST_SNAPSHOT_KEY, snapshotJson);
-    } catch (err) {
-      console.error(
-        JSON.stringify({
-          message: "SNAPSHOT_KV put failed",
-          revision: snapshot.revision,
-          error: err instanceof Error ? err.message : String(err),
-        }),
-      );
-    }
-  })();
+  if (!options?.skipKv) {
+    const snapshotJson = JSON.stringify(snapshot);
+    tasks.push(
+      (async () => {
+        try {
+          await env.SNAPSHOT_KV.put(KV_LATEST_SNAPSHOT_KEY, snapshotJson);
+        } catch (err) {
+          console.error(
+            JSON.stringify({
+              message: "SNAPSHOT_KV put failed",
+              revision: snapshot.revision,
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          );
+        }
+      })(),
+    );
+  }
 
   // 4. Optional Google Sheets instant webhook push (secret in JSON body for Apps Script doPost)
   const webhookUrl = env.SHEETS_WEBHOOK_URL?.trim();
-  const webhookTask = webhookUrl
-    ? (async () => {
+  if (webhookUrl) {
+    tasks.push(
+      (async () => {
         try {
           const response = await fetch(webhookUrl, {
             method: "POST",
@@ -120,12 +128,15 @@ export async function publishAfterCommit(
             }),
           );
         }
-      })()
-    : null;
+      })(),
+    );
+  }
 
-  const backgroundWork = webhookTask
-    ? Promise.all([kvTask, webhookTask]).then(() => undefined)
-    : kvTask;
+  if (tasks.length === 0) {
+    return;
+  }
+
+  const backgroundWork = Promise.all(tasks).then(() => undefined);
 
   if (ctx) {
     ctx.waitUntil(backgroundWork);

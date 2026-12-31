@@ -1,5 +1,10 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import type { AdminTeam, PublicSnapshot } from "../../src/shared/types";
+import type {
+  AdminPitch,
+  AdminTeam,
+  PublicMatch,
+  PublicSnapshot,
+} from "../../src/shared/types";
 import { SEED_USERS, apiRequest, loginAs, seedTestDatabase } from "./helpers";
 
 describe("RBAC Matrix & Public Privacy Enforcement", () => {
@@ -7,6 +12,7 @@ describe("RBAC Matrix & Public Privacy Enforcement", () => {
   let teamCookie: string;
   let scoreCookie: string;
   let team1Id: string;
+  let pitch1Id: string;
 
   beforeAll(async () => {
     await seedTestDatabase();
@@ -45,6 +51,39 @@ describe("RBAC Matrix & Public Privacy Enforcement", () => {
       },
     });
     expect(t2.status).toBe(201);
+
+    // Seed Pitch 1 assigned to scoreAdmin and R1-M01 so scoreAdmin can run R1-M01
+    const p1Res = await apiRequest("/api/pitches", {
+      method: "POST",
+      cookie: superCookie,
+      body: { name: "Pitch 1" },
+    });
+    expect(p1Res.status).toBe(201);
+    const p1 = ((await p1Res.json()) as { pitch: AdminPitch }).pitch;
+    pitch1Id = p1.id;
+
+    expect(
+      (
+        await apiRequest(`/api/pitches/${pitch1Id}/referee`, {
+          method: "PUT",
+          cookie: superCookie,
+          body: {
+            refereeUserId: SEED_USERS.scoreAdmin.id,
+            expectedVersion: p1.version,
+          },
+        })
+      ).status,
+    ).toBe(200);
+
+    expect(
+      (
+        await apiRequest("/api/pitches/matches/R1-M01", {
+          method: "PUT",
+          cookie: superCookie,
+          body: { pitchId: pitch1Id, expectedVersion: 3 },
+        })
+      ).status,
+    ).toBe(200);
   });
 
   it("enforces strict 401/403 across Team Admin endpoints (/api/teams/*)", async () => {
@@ -91,15 +130,39 @@ describe("RBAC Matrix & Public Privacy Enforcement", () => {
     expect(asSuper.status).toBe(200);
   });
 
-  it("enforces strict 401/403 across Score Admin endpoints (/api/scores/*)", async () => {
-    const scorePayload = { scoreA: 13, scoreB: 7, expectedVersion: 3 };
+  it("enforces strict 401/403 across Score Admin & Match Lifecycle endpoints (/api/scores/*)", async () => {
+    const startPayload = { expectedVersion: 4 };
 
     // Unauthenticated -> 401
     expect(
       (
+        await apiRequest("/api/scores/matches/R1-M01/start", {
+          method: "POST",
+          body: startPayload,
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await apiRequest("/api/scores/matches/R1-M01/live-score", {
+          method: "PATCH",
+          body: { scoreA: 3, scoreB: 3, expectedVersion: 5 },
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await apiRequest("/api/scores/matches/R1-M01/end", {
+          method: "POST",
+          body: { scoreA: 13, scoreB: 7, expectedVersion: 5 },
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
         await apiRequest("/api/scores/matches/R1-M01", {
           method: "PUT",
-          body: scorePayload,
+          body: { scoreA: 13, scoreB: 7, expectedVersion: 6 },
         })
       ).status,
     ).toBe(401);
@@ -107,7 +170,7 @@ describe("RBAC Matrix & Public Privacy Enforcement", () => {
       (
         await apiRequest("/api/scores/matches/R1-M01/score", {
           method: "DELETE",
-          body: { expectedVersion: 3 },
+          body: { expectedVersion: 6 },
         })
       ).status,
     ).toBe(401);
@@ -115,9 +178,27 @@ describe("RBAC Matrix & Public Privacy Enforcement", () => {
     // team_admin -> 403
     expect(
       (
+        await apiRequest("/api/scores/matches/R1-M01/start", {
+          method: "POST",
+          body: startPayload,
+          cookie: teamCookie,
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await apiRequest("/api/scores/matches/R1-M01/end", {
+          method: "POST",
+          body: { scoreA: 13, scoreB: 7, expectedVersion: 5 },
+          cookie: teamCookie,
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
         await apiRequest("/api/scores/matches/R1-M01", {
           method: "PUT",
-          body: scorePayload,
+          body: { scoreA: 13, scoreB: 7, expectedVersion: 5 },
           cookie: teamCookie,
         })
       ).status,
@@ -126,22 +207,50 @@ describe("RBAC Matrix & Public Privacy Enforcement", () => {
       (
         await apiRequest("/api/scores/matches/R1-M01/score", {
           method: "DELETE",
-          body: { expectedVersion: 3 },
+          body: { expectedVersion: 5 },
           cookie: teamCookie,
         })
       ).status,
     ).toBe(403);
 
-    // score_admin -> 200
-    const scoreRes = await apiRequest("/api/scores/matches/R1-M01", {
-      method: "PUT",
-      body: scorePayload,
+    // score_admin (assigned Referee on Pitch 1) -> 200 across start -> end -> amend
+    const startRes = await apiRequest("/api/scores/matches/R1-M01/start", {
+      method: "POST",
+      body: startPayload,
       cookie: scoreCookie,
     });
-    expect(scoreRes.status).toBe(200);
+    expect(startRes.status).toBe(200);
+    const started = ((await startRes.json()) as { match: PublicMatch }).match;
+
+    const endRes = await apiRequest("/api/scores/matches/R1-M01/end", {
+      method: "POST",
+      body: { scoreA: 13, scoreB: 7, expectedVersion: started.version },
+      cookie: scoreCookie,
+    });
+    expect(endRes.status).toBe(200);
+    const ended = ((await endRes.json()) as { match: PublicMatch }).match;
+
+    const amendRes = await apiRequest("/api/scores/matches/R1-M01", {
+      method: "PUT",
+      body: { scoreA: 13, scoreB: 6, expectedVersion: ended.version },
+      cookie: scoreCookie,
+    });
+    expect(amendRes.status).toBe(200);
   });
 
-  it("enforces strict 401/403 across Super Admin endpoints (/api/admin/*)", async () => {
+  it("enforces strict 401/403 across Super Admin & Pitch endpoints (/api/admin/*, /api/pitches/*)", async () => {
+    // GET /api/pitches: 401 unauth, 200 for all authenticated roles
+    expect((await apiRequest("/api/pitches")).status).toBe(401);
+    expect((await apiRequest("/api/pitches", { cookie: teamCookie })).status).toBe(
+      200,
+    );
+    expect(
+      (await apiRequest("/api/pitches", { cookie: scoreCookie })).status,
+    ).toBe(200);
+    expect(
+      (await apiRequest("/api/pitches", { cookie: superCookie })).status,
+    ).toBe(200);
+
     const superOnlyEndpoints: Array<{
       method: string;
       path: string;
@@ -161,6 +270,23 @@ describe("RBAC Matrix & Public Privacy Enforcement", () => {
       },
       { method: "GET", path: "/api/admin/backup/export" },
       { method: "POST", path: "/api/admin/backup/restore", body: {} },
+      { method: "POST", path: "/api/pitches", body: { name: "Blocked Pitch" } },
+      {
+        method: "PATCH",
+        path: `/api/pitches/${pitch1Id}`,
+        body: { name: "Renamed", expectedVersion: 2 },
+      },
+      {
+        method: "PUT",
+        path: `/api/pitches/${pitch1Id}/referee`,
+        body: { refereeUserId: null, expectedVersion: 2 },
+      },
+      {
+        method: "PUT",
+        path: "/api/pitches/matches/R1-M02",
+        body: { pitchId: pitch1Id, expectedVersion: 1 },
+      },
+      { method: "DELETE", path: `/api/pitches/${pitch1Id}` },
     ];
 
     for (const ep of superOnlyEndpoints) {
@@ -210,9 +336,14 @@ describe("RBAC Matrix & Public Privacy Enforcement", () => {
       "contact_note",
       "scoredByUserId",
       "scored_by_user_id",
+      "startedByUserId",
+      "started_by_user_id",
+      "refereeUserId",
+      "referee_user_id",
       SEED_USERS.superAdmin.email,
       SEED_USERS.teamAdmin.email,
       SEED_USERS.scoreAdmin.email,
+      SEED_USERS.scoreAdmin.username,
       "pbkdf2_sha256",
     ];
 

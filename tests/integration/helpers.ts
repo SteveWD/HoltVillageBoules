@@ -158,15 +158,15 @@ export async function apiRequest(
 }
 
 export async function loginAs(
-  email: string,
+  identifier: string,
   password: string,
 ): Promise<{ cookie: string; user: AuthUser }> {
   const res = await apiRequest("/api/auth/login", {
     method: "POST",
-    body: { email, password },
+    body: { identifier, password },
   });
   if (res.status !== 200) {
-    throw new Error(`Login failed for ${email}: status ${res.status}`);
+    throw new Error(`Login failed for ${identifier}: status ${res.status}`);
   }
   const cookie = extractSessionCookie(res);
   const data = (await res.json()) as { user: AuthUser };

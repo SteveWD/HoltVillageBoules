@@ -1513,10 +1513,66 @@ describe("Match Lifecycle, Pitches, 1-to-1 Referee Guards & Player Helpers (Phas
     const resetR1 = cascade.value.updatedMatches.find((m) => m.id === "R1-M01")!;
     const resetR2 = cascade.value.updatedMatches.find((m) => m.id === "R2-M01")!;
     expect(resetR1.pitchId).toBe(pitch1.id);
+    expect(resetR1.startedByUserId).toBeNull();
     expect(resetR1.startedAt).toBeNull();
     expect(resetR2.pitchId).toBe(pitch1.id);
     expect(resetR2.status).toBe("pending");
+    expect(resetR2.startedByUserId).toBeNull();
     expect(resetR2.startedAt).toBeNull();
+  });
+
+  it("fails closed when score_admin acts without pitches loaded and clears startedByUserId on undo", () => {
+    let state = makeEmptyState();
+    state = addTeamOrThrow(state, "t1", "Team 1", 1);
+    state = addTeamOrThrow(state, "t2", "Team 2", 2);
+
+    const r1 = state.matches.find((m) => m.id === "R1-M01")!;
+    const assign = planMatchPitchAssign(state, {
+      matchId: "R1-M01",
+      pitchId: DEFAULT_PITCH.id,
+      expectedVersion: r1.version,
+    });
+    expect(assign.ok).toBe(true);
+    if (!assign.ok) return;
+    state = {
+      ...state,
+      matches: applyMatchUpdates(state.matches, assign.value.updatedMatches),
+    };
+
+    // Fail-closed: score_admin without state.pitches gets 403 NOT_ASSIGNED_TO_PITCH
+    const stateWithoutPitches = { ...state, pitches: undefined };
+    const r1Assigned = stateWithoutPitches.matches.find(
+      (m) => m.id === "R1-M01",
+    )!;
+    const blocked = planMatchStart(stateWithoutPitches, {
+      matchId: "R1-M01",
+      expectedVersion: r1Assigned.version,
+      actorUserId: DEFAULT_PITCH.refereeUserId ?? undefined,
+      actorRole: "score_admin",
+    });
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) {
+      expect(blocked.error.code).toBe("NOT_ASSIGNED_TO_PITCH");
+      expect(blocked.error.httpStatus).toBe(403);
+    }
+
+    // Undo clears startedByUserId alongside startedAt and pausedAt
+    state = scoreMatchOrThrow(state, "R1-M01", 13, 6);
+    const completed = state.matches.find((m) => m.id === "R1-M01")!;
+    expect(completed.startedByUserId).toBe(DEFAULT_PITCH.refereeUserId);
+
+    const undo = planScoreUndo(state, {
+      matchId: "R1-M01",
+      expectedVersion: completed.version,
+      actorUserId: DEFAULT_PITCH.refereeUserId ?? undefined,
+      actorRole: "score_admin",
+    });
+    expect(undo.ok).toBe(true);
+    if (!undo.ok) return;
+    expect(undo.value.match.startedByUserId).toBeNull();
+    expect(undo.value.match.startedAt).toBeNull();
+    expect(undo.value.match.pausedAt).toBeNull();
+    expect(undo.value.match.pitchId).toBe(DEFAULT_PITCH.id);
   });
 
   it("computes Player UI helpers getTeamNextMatch (ST-005) and getProjectedRouteToFinal (ST-003)", () => {

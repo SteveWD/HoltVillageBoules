@@ -5,6 +5,7 @@ import {
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import type {
+  AdminPitch,
   AdminTeam,
   AuditLogEntry,
   PublicMatch,
@@ -25,6 +26,7 @@ describe("Authoritative Writes, Optimistic Concurrency, Idempotency & Super Admi
   let superCookie: string;
   let teamCookie: string;
   let scoreCookie: string;
+  let pitch1Id: string;
 
   beforeAll(async () => {
     await seedTestDatabase();
@@ -37,6 +39,29 @@ describe("Authoritative Writes, Optimistic Concurrency, Idempotency & Super Admi
     scoreCookie = (
       await loginAs(SEED_USERS.scoreAdmin.email, SEED_USERS.scoreAdmin.password)
     ).cookie;
+
+    // Create Pitch 1 and assign Referee (scoreAdmin) so scoring lifecycle tests run cleanly
+    const p1Res = await apiRequest("/api/pitches", {
+      method: "POST",
+      cookie: superCookie,
+      body: { name: "Pitch 1" },
+    });
+    expect(p1Res.status).toBe(201);
+    const p1 = ((await p1Res.json()) as { pitch: AdminPitch }).pitch;
+    pitch1Id = p1.id;
+
+    expect(
+      (
+        await apiRequest(`/api/pitches/${pitch1Id}/referee`, {
+          method: "PUT",
+          cookie: superCookie,
+          body: {
+            refereeUserId: SEED_USERS.scoreAdmin.id,
+            expectedVersion: p1.version,
+          },
+        })
+      ).status,
+    ).toBe(200);
   });
 
   async function getSnapshot(): Promise<PublicSnapshot> {
@@ -206,20 +231,39 @@ describe("Authoritative Writes, Optimistic Concurrency, Idempotency & Super Admi
   });
 
   it("enforces optimistic concurrency (1 succeeds 200, 1 fails 409) and Idempotency-Key replays", async () => {
-    const beforeSnap = await getSnapshot();
-    const r1m01 = beforeSnap.matches.find((m) => m.id === "R1-M01")!;
+    let beforeSnap = await getSnapshot();
+    let r1m01 = beforeSnap.matches.find((m) => m.id === "R1-M01")!;
     expect(r1m01.status).toBe("ready");
 
-    // Fire two simultaneous score updates with the EXACT same expectedVersion
+    // Assign Pitch 1 and start R1-M01 before testing simultaneous End Match race
+    const assignRes = await apiRequest("/api/pitches/matches/R1-M01", {
+      method: "PUT",
+      cookie: superCookie,
+      body: { pitchId: pitch1Id, expectedVersion: r1m01.version },
+    });
+    expect(assignRes.status).toBe(200);
+    r1m01 = ((await assignRes.json()) as { match: PublicMatch }).match;
+
+    const startRes = await apiRequest("/api/scores/matches/R1-M01/start", {
+      method: "POST",
+      cookie: scoreCookie,
+      body: { expectedVersion: r1m01.version },
+    });
+    expect(startRes.status).toBe(200);
+    beforeSnap = await getSnapshot();
+    r1m01 = beforeSnap.matches.find((m) => m.id === "R1-M01")!;
+    expect(r1m01.status).toBe("in_progress");
+
+    // Fire two simultaneous End Match updates with the EXACT same expectedVersion
     const [resA, resB] = await Promise.all([
-      apiRequest("/api/scores/matches/R1-M01", {
-        method: "PUT",
+      apiRequest("/api/scores/matches/R1-M01/end", {
+        method: "POST",
         cookie: scoreCookie,
         headers: { "Idempotency-Key": "score-r1m01-adminA" },
         body: { scoreA: 13, scoreB: 6, expectedVersion: r1m01.version },
       }),
-      apiRequest("/api/scores/matches/R1-M01", {
-        method: "PUT",
+      apiRequest("/api/scores/matches/R1-M01/end", {
+        method: "POST",
         cookie: superCookie,
         headers: { "Idempotency-Key": "score-r1m01-adminB" },
         body: { scoreA: 8, scoreB: 13, expectedVersion: r1m01.version },
@@ -256,8 +300,8 @@ describe("Authoritative Writes, Optimistic Concurrency, Idempotency & Super Admi
     expect(afterSnap.revision).toBe(beforeSnap.revision + 1);
 
     // Duplicate mobile retry with the exact same Idempotency-Key returns cached 200 without re-mutating
-    const replayRes = await apiRequest("/api/scores/matches/R1-M01", {
-      method: "PUT",
+    const replayRes = await apiRequest("/api/scores/matches/R1-M01/end", {
+      method: "POST",
       cookie: winnerCookie,
       headers: { "Idempotency-Key": winnerKey },
       body: winnerPayload,
@@ -273,8 +317,17 @@ describe("Authoritative Writes, Optimistic Concurrency, Idempotency & Super Admi
 
   it("blocks winner-change/undo when downstream is scored, supports cascade reset, audit logs, and backup export/restore", async () => {
     let snap = await getSnapshot();
-    const r2m01 = snap.matches.find((m) => m.id === "R2-M01")!;
+    let r2m01 = snap.matches.find((m) => m.id === "R2-M01")!;
     expect(r2m01.status).toBe("ready");
+
+    // Assign Pitch 1 to R2-M01 BEFORE exporting backup
+    const assignR2 = await apiRequest("/api/pitches/matches/R2-M01", {
+      method: "PUT",
+      cookie: superCookie,
+      body: { pitchId: pitch1Id, expectedVersion: r2m01.version },
+    });
+    expect(assignR2.status).toBe(200);
+    r2m01 = ((await assignR2.json()) as { match: PublicMatch }).match;
 
     // Export a JSON backup BEFORE scoring R2-M01
     const exportRes = await apiRequest("/api/admin/backup/export", {
@@ -285,11 +338,20 @@ describe("Authoritative Writes, Optimistic Concurrency, Idempotency & Super Admi
       "holt-boules-backup-rev-",
     );
     const backup = (await exportRes.json()) as TournamentBackup;
+    expect(backup.version).toBe(2);
     expect(backup.matches).toHaveLength(63);
 
-    // Score R2-M01 -> advances winner to R3-M01 slot A
-    const scoreR2 = await apiRequest("/api/scores/matches/R2-M01", {
-      method: "PUT",
+    // Start + End R2-M01 -> advances winner to R3-M01 slot A
+    const startR2 = await apiRequest("/api/scores/matches/R2-M01/start", {
+      method: "POST",
+      cookie: scoreCookie,
+      body: { expectedVersion: r2m01.version },
+    });
+    expect(startR2.status).toBe(200);
+    r2m01 = ((await startR2.json()) as { match: PublicMatch }).match;
+
+    const scoreR2 = await apiRequest("/api/scores/matches/R2-M01/end", {
+      method: "POST",
       cookie: scoreCookie,
       body: { scoreA: 13, scoreB: 9, expectedVersion: r2m01.version },
     });
@@ -346,6 +408,22 @@ describe("Authoritative Writes, Optimistic Concurrency, Idempotency & Super Admi
     };
     expect(cascadeBody.resetMatchIds).toEqual(["R1-M01", "R2-M01", "R3-M01"]);
     expect(cascadeBody.clearedScoreMatchIds).toEqual(["R1-M01", "R2-M01"]);
+
+    // Verify cascade reset cleared started_by_user_id in D1 while preserving pitch_id
+    const r1AfterCascade = await env.DB.prepare(
+      "SELECT pitch_id, started_by_user_id, started_at, paused_at FROM matches WHERE id = 'R1-M01'",
+    ).first<{
+      pitch_id: string | null;
+      started_by_user_id: string | null;
+      started_at: string | null;
+      paused_at: string | null;
+    }>();
+    expect(r1AfterCascade).toEqual({
+      pitch_id: pitch1Id,
+      started_by_user_id: null,
+      started_at: null,
+      paused_at: null,
+    });
 
     // Restore from the earlier backup -> R1-M01 is scored again, R2-M01 is ready again, revision strictly increases!
     const preRestoreRev = (await getSnapshot()).revision;

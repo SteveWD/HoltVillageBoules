@@ -413,5 +413,46 @@ describe("Shared Zod validation schemas", () => {
         ),
       }).success,
     ).toBe(false);
+
+    // Reject duplicate in_progress matches on the same pitchId
+    expect(
+      tournamentBackupSchema.safeParse({
+        ...validV2,
+        matches: matches.map((m) =>
+          m.id === "R1-M01" || m.id === "R1-M02"
+            ? {
+                ...m,
+                pitchId: "p1",
+                status: "in_progress" as const,
+                startedByUserId: m.id === "R1-M01" ? "ref-1" : "ref-2",
+              }
+            : m,
+        ),
+      }).success,
+    ).toBe(false);
+
+    // Reject duplicate in_progress matches for the same startedByUserId
+    expect(
+      tournamentBackupSchema.safeParse({
+        ...validV2,
+        matches: matches.map((m) =>
+          m.id === "R1-M01"
+            ? {
+                ...m,
+                pitchId: "p1",
+                status: "in_progress" as const,
+                startedByUserId: "ref-1",
+              }
+            : m.id === "R1-M02"
+              ? {
+                  ...m,
+                  pitchId: "p2",
+                  status: "in_progress" as const,
+                  startedByUserId: "ref-1",
+                }
+              : m,
+        ),
+      }).success,
+    ).toBe(false);
   });
 });

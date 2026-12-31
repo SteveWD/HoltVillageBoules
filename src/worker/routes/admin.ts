@@ -687,7 +687,7 @@ adminRoutes.post(
           bracket.tournament.id,
           updatedMatch,
           original.version,
-          { scoredByUserId: null },
+          { scoredByUserId: null, startedByUserId: null },
         );
       },
     );
@@ -825,6 +825,7 @@ adminRoutes.post(
 
     const statements: D1PreparedStatement[] = [
       c.env.DB.prepare("DELETE FROM matches"),
+      c.env.DB.prepare("DELETE FROM pitches"),
       c.env.DB.prepare("DELETE FROM teams"),
       c.env.DB.prepare("DELETE FROM tournaments"),
       c.env.DB.prepare(
@@ -841,6 +842,28 @@ adminRoutes.post(
         nowIso,
       ),
     ];
+
+    for (const pitch of backup.pitches) {
+      const refereeUserId =
+        pitch.refereeUserId && existingUserIds.has(pitch.refereeUserId)
+          ? pitch.refereeUserId
+          : null;
+      statements.push(
+        c.env.DB.prepare(
+          `INSERT INTO pitches (
+             id, tournament_id, name, referee_user_id, version, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          pitch.id,
+          backup.tournament.id,
+          pitch.name,
+          refereeUserId,
+          pitch.version,
+          pitch.createdAt,
+          pitch.updatedAt,
+        ),
+      );
+    }
 
     for (const team of backup.teams) {
       statements.push(
@@ -865,6 +888,10 @@ adminRoutes.post(
     }
 
     for (const match of matchesParentFirst) {
+      const startedByUserId =
+        match.startedByUserId && existingUserIds.has(match.startedByUserId)
+          ? match.startedByUserId
+          : null;
       const scoredByUserId =
         match.scoredByUserId && existingUserIds.has(match.scoredByUserId)
           ? match.scoredByUserId
@@ -873,9 +900,10 @@ adminRoutes.post(
         c.env.DB.prepare(
           `INSERT INTO matches (
              id, tournament_id, round, position, match_number, next_match_id, next_match_slot,
-             team_a_id, team_b_id, score_a, score_b, winner_team_id,
-             status, version, scored_by_user_id, scored_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             pitch_id, team_a_id, team_b_id, score_a, score_b, winner_team_id,
+             status, version, started_by_user_id, started_at, paused_at,
+             scored_by_user_id, scored_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).bind(
           match.id,
           backup.tournament.id,
@@ -884,6 +912,7 @@ adminRoutes.post(
           match.matchNumber,
           match.nextMatchId,
           match.nextMatchSlot,
+          match.pitchId ?? null,
           match.teamAId,
           match.teamBId,
           match.scoreA,
@@ -891,6 +920,9 @@ adminRoutes.post(
           match.winnerTeamId,
           match.status,
           match.version,
+          startedByUserId,
+          match.startedAt ?? null,
+          match.pausedAt ?? null,
           scoredByUserId,
           match.scoredAt,
           match.updatedAt,
@@ -912,8 +944,10 @@ adminRoutes.post(
           : null,
         after: {
           id: backup.tournament.id,
+          sourceVersion: backup.version,
           sourceRevision: backup.revision,
           restoredRevision,
+          pitchCount: backup.pitches.length,
           teamCount: backup.teams.length,
         },
         tournamentRevision: restoredRevision,
@@ -935,6 +969,7 @@ adminRoutes.post(
       {
         restored: true,
         tournament: snapshot?.tournament,
+        pitchCount: backup.pitches.length,
         teamCount: backup.teams.length,
         matchCount: backup.matches.length,
         revision: snapshot?.revision ?? restoredRevision,

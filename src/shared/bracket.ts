@@ -178,9 +178,9 @@ export interface ScoreUndoInput {
 }
 
 export interface ScoreUndoPlan {
-  match: PublicMatch;
-  parentMatch: PublicMatch | null;
-  updatedMatches: PublicMatch[];
+  match: BracketMatch;
+  parentMatch: BracketMatch | null;
+  updatedMatches: BracketMatch[];
   tournamentStatus: TournamentStatus;
 }
 
@@ -191,7 +191,7 @@ export interface CascadeResetInput {
 }
 
 export interface CascadeResetPlan {
-  updatedMatches: PublicMatch[];
+  updatedMatches: BracketMatch[];
   resetMatchIds: string[];
   clearedScoreMatchIds: string[];
   tournamentStatus: TournamentStatus;
@@ -716,7 +716,7 @@ export function getSlotLockStatus(
   return { locked: false };
 }
 
-function hasMatchStateChanged(a: PublicMatch, b: PublicMatch): boolean {
+function hasMatchStateChanged(a: BracketMatch, b: BracketMatch): boolean {
   return (
     (a.pitchId ?? null) !== (b.pitchId ?? null) ||
     a.teamAId !== b.teamAId ||
@@ -725,6 +725,7 @@ function hasMatchStateChanged(a: PublicMatch, b: PublicMatch): boolean {
     a.scoreB !== b.scoreB ||
     a.winnerTeamId !== b.winnerTeamId ||
     a.status !== b.status ||
+    (a.startedByUserId ?? null) !== (b.startedByUserId ?? null) ||
     (a.startedAt ?? null) !== (b.startedAt ?? null) ||
     (a.pausedAt ?? null) !== (b.pausedAt ?? null)
   );
@@ -1293,15 +1294,20 @@ function checkActorPitchPermission(
       httpStatus: 403,
     };
   }
-  if (state.pitches) {
-    const pitch = state.pitches.find((p) => p.id === match.pitchId);
-    if (!pitch || !actorUserId || pitch.refereeUserId !== actorUserId) {
-      return {
-        code: "NOT_ASSIGNED_TO_PITCH",
-        message: `You can only manage matches assigned to your pitch.`,
-        httpStatus: 403,
-      };
-    }
+  if (!state.pitches || !actorUserId) {
+    return {
+      code: "NOT_ASSIGNED_TO_PITCH",
+      message: `You can only manage matches assigned to your pitch.`,
+      httpStatus: 403,
+    };
+  }
+  const pitch = state.pitches.find((p) => p.id === match.pitchId);
+  if (!pitch || pitch.refereeUserId !== actorUserId) {
+    return {
+      code: "NOT_ASSIGNED_TO_PITCH",
+      message: `You can only manage matches assigned to your pitch.`,
+      httpStatus: 403,
+    };
   }
   return null;
 }
@@ -1754,11 +1760,34 @@ export function planMatchEnd(
     );
   }
 
+  const pitchErr = checkActorPitchPermission(
+    state,
+    match,
+    input.actorUserId,
+    input.actorRole,
+  );
+  if (pitchErr) {
+    return { ok: false, error: pitchErr };
+  }
+
   if (match.status === "pending" || match.status === "ready") {
     return fail(
       "MATCH_NOT_STARTED",
       `Match ${match.id} must be started before it can be ended.`,
       400,
+    );
+  }
+
+  if (match.version !== input.expectedVersion) {
+    return fail(
+      "VERSION_CONFLICT",
+      `Match ${match.id} was updated by another admin (expected version ${input.expectedVersion}, current version ${match.version}).`,
+      409,
+      {
+        expectedVersion: input.expectedVersion,
+        currentVersion: match.version,
+        latestMatch: match,
+      },
     );
   }
 
@@ -1789,29 +1818,6 @@ export function planMatchEnd(
       "MATCH_IS_BYE",
       `Match ${match.id} involves a BYE slot and cannot be ended.`,
       400,
-    );
-  }
-
-  const pitchErr = checkActorPitchPermission(
-    state,
-    match,
-    input.actorUserId,
-    input.actorRole,
-  );
-  if (pitchErr) {
-    return { ok: false, error: pitchErr };
-  }
-
-  if (match.version !== input.expectedVersion) {
-    return fail(
-      "VERSION_CONFLICT",
-      `Match ${match.id} was updated by another admin (expected version ${input.expectedVersion}, current version ${match.version}).`,
-      409,
-      {
-        expectedVersion: input.expectedVersion,
-        currentVersion: match.version,
-        latestMatch: match,
-      },
     );
   }
 
@@ -2101,20 +2107,21 @@ export function planScoreUndo(
     );
   }
 
-  const updatedMatch: PublicMatch = {
+  const updatedMatch: BracketMatch = {
     ...match,
     scoreA: null,
     scoreB: null,
     winnerTeamId: null,
     status: match.teamAId && match.teamBId ? "ready" : "pending",
     version: match.version + 1,
+    startedByUserId: null,
     startedAt: null,
     pausedAt: null,
     scoredAt: null,
     updatedAt: input.nowIso ?? match.updatedAt,
   };
 
-  let updatedParent: PublicMatch | null = null;
+  let updatedParent: BracketMatch | null = null;
   if (existingParent && match.nextMatchSlot) {
     const nextTeamAId =
       match.nextMatchSlot === "A" ? null : existingParent.teamAId;
@@ -2152,7 +2159,7 @@ export function planCascadeReset(
   state: BracketState,
   input: CascadeResetInput,
 ): BracketResult<CascadeResetPlan> {
-  const matchById = new Map<string, PublicMatch>(
+  const matchById = new Map<string, BracketMatch>(
     state.matches.map((m) => [m.id, m]),
   );
   const targetMatch = matchById.get(input.matchId);
@@ -2177,7 +2184,7 @@ export function planCascadeReset(
     );
   }
 
-  const updatedMatches: PublicMatch[] = [];
+  const updatedMatches: BracketMatch[] = [];
   const clearedScoreMatchIds: string[] = [];
 
   const targetHadScore =
@@ -2186,12 +2193,13 @@ export function planCascadeReset(
     targetMatch.scoreB !== null ||
     targetMatch.winnerTeamId !== null;
 
-  const resetTarget: PublicMatch = {
+  const resetTarget: BracketMatch = {
     ...targetMatch,
     scoreA: null,
     scoreB: null,
     winnerTeamId: null,
     status: targetMatch.teamAId && targetMatch.teamBId ? "ready" : "pending",
+    startedByUserId: null,
     startedAt: null,
     pausedAt: null,
     scoredAt: null,
@@ -2226,7 +2234,7 @@ export function planCascadeReset(
     const nextTeamBId =
       prevMatch.nextMatchSlot === "B" ? null : ancestor.teamBId;
 
-    const resetAncestor: PublicMatch = {
+    const resetAncestor: BracketMatch = {
       ...ancestor,
       teamAId: nextTeamAId,
       teamBId: nextTeamBId,
@@ -2234,6 +2242,7 @@ export function planCascadeReset(
       scoreB: null,
       winnerTeamId: null,
       status: "pending",
+      startedByUserId: null,
       startedAt: null,
       pausedAt: null,
       scoredAt: null,
