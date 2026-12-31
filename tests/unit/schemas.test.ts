@@ -1,15 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { createInitialMatches } from "../../src/shared/bracket";
 import {
+  assignMatchPitchRequestSchema,
+  assignPitchRefereeRequestSchema,
   auditLogQuerySchema,
   changePasswordRequestSchema,
+  createPitchRequestSchema,
   createTeamRequestSchema,
+  endMatchRequestSchema,
+  liveScoreRequestSchema,
   loginRequestSchema,
   matchIdSchema,
+  renamePitchRequestSchema,
   setScoreRequestSchema,
+  startMatchRequestSchema,
   swapSlotsRequestSchema,
   tournamentBackupSchema,
   updateTeamRequestSchema,
+  usernameSchema,
 } from "../../src/shared/schemas";
 
 describe("Shared Zod validation schemas", () => {
@@ -225,6 +233,161 @@ describe("Shared Zod validation schemas", () => {
         ...validBackup,
         matches: matches.map((m) =>
           m.id === "R1-M01" ? { ...m, position: 2 } : m,
+        ),
+      }).success,
+    ).toBe(false);
+  });
+
+  it("validates usernames, identifier logins (email or username), pitch schemas, live/end scores, and v2 backups", () => {
+    expect(usernameSchema.parse("  Ref_Bob.01 ")).toBe("ref_bob.01");
+    expect(usernameSchema.safeParse("ab").success).toBe(false);
+    expect(usernameSchema.safeParse("bad user!").success).toBe(false);
+
+    // Login by username via `identifier`
+    const userLogin = loginRequestSchema.safeParse({
+      identifier: "  Ref_Bob ",
+      password: "secret",
+    });
+    expect(userLogin.success).toBe(true);
+    if (userLogin.success) {
+      expect(userLogin.data.identifier).toBe("ref_bob");
+    }
+
+    // Login by email via `identifier`
+    const emailIdentifier = loginRequestSchema.safeParse({
+      identifier: "Admin@HoltBoules.org",
+      password: "secret",
+    });
+    expect(emailIdentifier.success).toBe(true);
+    if (emailIdentifier.success) {
+      expect(emailIdentifier.data.identifier).toBe("admin@holtboules.org");
+    }
+
+    // Reject malformed identifier
+    expect(
+      loginRequestSchema.safeParse({ identifier: "x", password: "secret" })
+        .success,
+    ).toBe(false);
+    expect(
+      loginRequestSchema.safeParse({
+        identifier: "bad@email",
+        password: "secret",
+      }).success,
+    ).toBe(false);
+
+    // Pitch schemas
+    expect(createPitchRequestSchema.safeParse({ name: "  Pitch 1  " }).success).toBe(
+      true,
+    );
+    expect(createPitchRequestSchema.safeParse({ name: "A" }).success).toBe(false);
+    expect(
+      renamePitchRequestSchema.safeParse({ name: "Main Pitch", expectedVersion: 1 })
+        .success,
+    ).toBe(true);
+    expect(
+      assignPitchRefereeRequestSchema.safeParse({
+        refereeUserId: null,
+        expectedVersion: 1,
+      }).success,
+    ).toBe(true);
+    expect(
+      assignMatchPitchRequestSchema.safeParse({
+        pitchId: "pitch-1",
+        expectedVersion: 2,
+      }).success,
+    ).toBe(true);
+
+    // Match lifecycle schemas: live-score allows ties, end-match rejects ties
+    expect(
+      startMatchRequestSchema.safeParse({ expectedVersion: 1 }).success,
+    ).toBe(true);
+    expect(
+      liveScoreRequestSchema.safeParse({
+        scoreA: 6,
+        scoreB: 6,
+        expectedVersion: 2,
+      }).success,
+    ).toBe(true);
+    expect(
+      endMatchRequestSchema.safeParse({
+        scoreA: 6,
+        scoreB: 6,
+        expectedVersion: 2,
+      }).success,
+    ).toBe(false);
+    expect(
+      endMatchRequestSchema.safeParse({
+        scoreA: 13,
+        scoreB: 6,
+        expectedVersion: 2,
+      }).success,
+    ).toBe(true);
+
+    // Backup v2 with pitches validation
+    const now = "2026-07-01T10:00:00.000Z";
+    const matches = createInitialMatches(now).map((m) => ({
+      ...m,
+      tournamentId: "holt-2026",
+      startedByUserId: null,
+      scoredByUserId: null,
+    }));
+    const validV2 = {
+      version: 2 as const,
+      exportedAt: now,
+      revision: 3,
+      tournament: {
+        id: "holt-2026",
+        name: "Holt Village Boules 2026",
+        status: "in_progress" as const,
+        revision: 3,
+        registrationLocked: false,
+        createdAt: now,
+        updatedAt: now,
+      },
+      pitches: [
+        {
+          id: "p1",
+          tournamentId: "holt-2026",
+          name: "Pitch 1",
+          refereeUserId: "ref-1",
+          version: 1,
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          id: "p2",
+          tournamentId: "holt-2026",
+          name: "Pitch 2",
+          refereeUserId: "ref-2",
+          version: 1,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      teams: [],
+      matches: matches.map((m) =>
+        m.id === "R1-M01" ? { ...m, pitchId: "p1" } : m,
+      ),
+    };
+    expect(tournamentBackupSchema.safeParse(validV2).success).toBe(true);
+
+    // Reject duplicate referee assignment across two pitches in backup v2
+    expect(
+      tournamentBackupSchema.safeParse({
+        ...validV2,
+        pitches: [
+          validV2.pitches[0],
+          { ...validV2.pitches[1], refereeUserId: "ref-1" },
+        ],
+      }).success,
+    ).toBe(false);
+
+    // Reject dangling match.pitchId
+    expect(
+      tournamentBackupSchema.safeParse({
+        ...validV2,
+        matches: matches.map((m) =>
+          m.id === "R1-M01" ? { ...m, pitchId: "unknown-pitch" } : m,
         ),
       }).success,
     ).toBe(false);

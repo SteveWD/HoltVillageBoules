@@ -13,12 +13,20 @@ import {
   getChildMatchIds,
   getDownstreamMatchIds,
   getParentMatchLocation,
+  getProjectedRouteToFinal,
   getSlotLockStatus,
   getTeamMatchHistory,
+  getTeamNextMatch,
   matchesInRound,
   parseMatchId,
   planByeToggle,
   planCascadeReset,
+  planLiveScoreUpdate,
+  planMatchEnd,
+  planMatchPause,
+  planMatchPitchAssign,
+  planMatchResume,
+  planMatchStart,
   planScoreUndo,
   planScoreUpdate,
   planSlotSwap,
@@ -27,16 +35,26 @@ import {
   planTeamUpdate,
   round1MatchToSlots,
   slotToRound1Match,
+  validateLiveScoreInput,
   validateScoreInput,
+  type BracketPitch,
   type BracketState,
   type BracketTeamSlot,
 } from "../../src/shared/bracket";
 import type { PublicMatch, RoundNumber } from "../../src/shared/types";
 
+const DEFAULT_PITCH: BracketPitch = {
+  id: "pitch-1",
+  name: "Pitch 1",
+  refereeUserId: "ref-1",
+  version: 1,
+};
+
 function makeEmptyState(overrides?: Partial<BracketState>): BracketState {
   return {
     tournamentStatus: "registration",
     registrationLocked: false,
+    pitches: [DEFAULT_PITCH],
     teams: [],
     matches: createInitialMatches("2026-07-01T09:00:00.000Z"),
     ...overrides,
@@ -99,11 +117,84 @@ function scoreMatchOrThrow(
   scoreA: number,
   scoreB: number,
 ): BracketState {
-  const match = state.matches.find((m) => m.id === matchId);
+  let nextState = state;
+  let match = nextState.matches.find((m) => m.id === matchId);
   if (!match) {
     throw new Error(`Match ${matchId} not found`);
   }
-  const res = planScoreUpdate(state, {
+
+  if (match.status === "ready") {
+    if (!match.pitchId) {
+      const assignRes = planMatchPitchAssign(nextState, {
+        matchId,
+        pitchId: DEFAULT_PITCH.id,
+        expectedVersion: match.version,
+        nowIso: "2026-07-01T09:50:00.000Z",
+      });
+      if (!assignRes.ok) {
+        throw new Error(
+          `Expected planMatchPitchAssign(${matchId}) to succeed: ${assignRes.error.message}`,
+        );
+      }
+      nextState = {
+        ...nextState,
+        matches: applyMatchUpdates(
+          nextState.matches,
+          assignRes.value.updatedMatches,
+        ),
+      };
+      match = nextState.matches.find((m) => m.id === matchId)!;
+    }
+
+    const startRes = planMatchStart(nextState, {
+      matchId,
+      expectedVersion: match.version,
+      actorUserId: DEFAULT_PITCH.refereeUserId ?? undefined,
+      actorRole: "score_admin",
+      nowIso: "2026-07-01T09:55:00.000Z",
+    });
+    if (!startRes.ok) {
+      throw new Error(
+        `Expected planMatchStart(${matchId}) to succeed: ${startRes.error.message}`,
+      );
+    }
+    nextState = {
+      ...nextState,
+      tournamentStatus: startRes.value.tournamentStatus,
+      matches: applyMatchUpdates(
+        nextState.matches,
+        startRes.value.updatedMatches,
+      ),
+    };
+    match = nextState.matches.find((m) => m.id === matchId)!;
+  }
+
+  if (match.status === "in_progress" || match.status === "paused") {
+    const endRes = planMatchEnd(nextState, {
+      matchId,
+      scoreA,
+      scoreB,
+      expectedVersion: match.version,
+      actorUserId: DEFAULT_PITCH.refereeUserId ?? undefined,
+      actorRole: "score_admin",
+      nowIso: "2026-07-01T10:00:00.000Z",
+    });
+    if (!endRes.ok) {
+      throw new Error(
+        `Expected planMatchEnd(${matchId}) to succeed: ${endRes.error.message}`,
+      );
+    }
+    return {
+      ...nextState,
+      tournamentStatus: endRes.value.tournamentStatus,
+      matches: applyMatchUpdates(
+        nextState.matches,
+        endRes.value.updatedMatches,
+      ),
+    };
+  }
+
+  const res = planScoreUpdate(nextState, {
     matchId,
     scoreA,
     scoreB,
@@ -116,9 +207,9 @@ function scoreMatchOrThrow(
     );
   }
   return {
-    ...state,
+    ...nextState,
     tournamentStatus: res.value.tournamentStatus,
-    matches: applyMatchUpdates(state.matches, res.value.updatedMatches),
+    matches: applyMatchUpdates(nextState.matches, res.value.updatedMatches),
   };
 }
 
@@ -659,20 +750,35 @@ describe("Score validation, advancement, safe edit, undo, and optimistic locking
     expect(scorePending.ok).toBe(false);
     if (!scorePending.ok) expect(scorePending.error.code).toBe("MATCH_NOT_READY");
 
-    // Stale expectedVersion returns 409 with latestMatch
+    // Stale expectedVersion returns 409 with latestMatch (and unstarted ready match rejects bypass via planScoreUpdate)
     state = addTeamOrThrow(state, "t4", "Team 4", 4);
     const readyMatch = getMatch(state, "R1-M02");
-    const conflict = planScoreUpdate(state, {
+    const bypassStart = planScoreUpdate(state, {
       matchId: "R1-M02",
       scoreA: 13,
       scoreB: 5,
-      expectedVersion: readyMatch.version - 1,
+      expectedVersion: readyMatch.version,
+    });
+    expect(bypassStart.ok).toBe(false);
+    if (!bypassStart.ok) {
+      expect(bypassStart.error.code).toBe("MATCH_NOT_STARTED");
+      expect(bypassStart.error.httpStatus).toBe(400);
+    }
+
+    // Complete R1-M02 via lifecycle, then test stale expectedVersion on amend -> 409 with latestMatch
+    state = scoreMatchOrThrow(state, "R1-M02", 13, 5);
+    const completedMatch = getMatch(state, "R1-M02");
+    const conflict = planScoreUpdate(state, {
+      matchId: "R1-M02",
+      scoreA: 13,
+      scoreB: 6,
+      expectedVersion: completedMatch.version - 1,
     });
     expect(conflict.ok).toBe(false);
     if (!conflict.ok) {
       expect(conflict.error.code).toBe("VERSION_CONFLICT");
       expect(conflict.error.httpStatus).toBe(409);
-      expect(conflict.error.details?.latestMatch).toEqual(readyMatch);
+      expect(conflict.error.details?.latestMatch).toEqual(completedMatch);
     }
   });
 
@@ -1015,5 +1121,444 @@ describe("Full 64-team & <64-team (with BYEs) tournament progression + Cascade R
 
     expect(state.tournamentStatus).toBe("completed");
     expect(getMatch(state, "R6-M01").winnerTeamId).toBe("t-1");
+  });
+});
+
+describe("Match Lifecycle, Pitches, 1-to-1 Referee Guards & Player Helpers (Phase A)", () => {
+  const pitch1: BracketPitch = {
+    id: "pitch-1",
+    name: "Pitch 1",
+    refereeUserId: "ref-1",
+    version: 1,
+  };
+  const pitch2: BracketPitch = {
+    id: "pitch-2",
+    name: "Pitch 2",
+    refereeUserId: "ref-2",
+    version: 1,
+  };
+
+  function makeTwoMatchState(): BracketState {
+    let state = makeEmptyState({ pitches: [pitch1, pitch2] });
+    state = addTeamOrThrow(state, "t1", "Team 1", 1);
+    state = addTeamOrThrow(state, "t2", "Team 2", 2);
+    state = addTeamOrThrow(state, "t3", "Team 3", 3);
+    state = addTeamOrThrow(state, "t4", "Team 4", 4);
+    return state;
+  }
+
+  it("allows live tied scores via validateLiveScoreInput while rejecting out-of-range values", () => {
+    expect(validateLiveScoreInput(0, 0).ok).toBe(true);
+    expect(validateLiveScoreInput(6, 6).ok).toBe(true);
+    expect(validateLiveScoreInput(99, 99).ok).toBe(true);
+    expect(validateLiveScoreInput(-1, 0).ok).toBe(false);
+    expect(validateLiveScoreInput(100, 0).ok).toBe(false);
+  });
+
+  it("assigns pitches before start and locks pitch reassignment once started, paused, or completed", () => {
+    let state = makeTwoMatchState();
+
+    // Unknown pitch rejected
+    const badPitch = planMatchPitchAssign(state, {
+      matchId: "R1-M01",
+      pitchId: "missing-pitch",
+      expectedVersion: getMatch(state, "R1-M01").version,
+    });
+    expect(badPitch.ok).toBe(false);
+    if (!badPitch.ok) expect(badPitch.error.code).toBe("PITCH_REQUIRED");
+
+    // Assign pitch-1 to R1-M01 while ready
+    const assign = planMatchPitchAssign(state, {
+      matchId: "R1-M01",
+      pitchId: pitch1.id,
+      expectedVersion: getMatch(state, "R1-M01").version,
+    });
+    expect(assign.ok).toBe(true);
+    if (!assign.ok) return;
+    state = {
+      ...state,
+      matches: applyMatchUpdates(state.matches, assign.value.updatedMatches),
+    };
+    expect(getMatch(state, "R1-M01").pitchId).toBe(pitch1.id);
+
+    // Start R1-M01 -> pitch reassignment is now locked!
+    const start = planMatchStart(state, {
+      matchId: "R1-M01",
+      expectedVersion: getMatch(state, "R1-M01").version,
+      actorUserId: "ref-1",
+      actorRole: "score_admin",
+      nowIso: "2026-07-01T10:00:00.000Z",
+    });
+    expect(start.ok).toBe(true);
+    if (!start.ok) return;
+    state = {
+      ...state,
+      tournamentStatus: start.value.tournamentStatus,
+      matches: applyMatchUpdates(state.matches, start.value.updatedMatches),
+    };
+
+    const lockedReassign = planMatchPitchAssign(state, {
+      matchId: "R1-M01",
+      pitchId: pitch2.id,
+      expectedVersion: getMatch(state, "R1-M01").version,
+    });
+    expect(lockedReassign.ok).toBe(false);
+    if (!lockedReassign.ok) {
+      expect(lockedReassign.error.code).toBe("MATCH_ALREADY_STARTED");
+      expect(lockedReassign.error.httpStatus).toBe(409);
+    }
+
+    // Slot lock also blocks swapping/removing teams while match is in_progress
+    expect(getSlotLockStatus(state, 1).locked).toBe(true);
+    expect(getSlotLockStatus(state, 1).code).toBe("MATCH_ALREADY_STARTED");
+  });
+
+  it("enforces pitch required, 1-to-1 referee pitch ownership, PITCH_BUSY, REFEREE_BUSY, pause/resume, live tied scoring, and end match", () => {
+    let state = makeTwoMatchState();
+
+    // Cannot start without a pitch assigned
+    const noPitch = planMatchStart(state, {
+      matchId: "R1-M01",
+      expectedVersion: getMatch(state, "R1-M01").version,
+      actorUserId: "ref-1",
+      actorRole: "score_admin",
+    });
+    expect(noPitch.ok).toBe(false);
+    if (!noPitch.ok) expect(noPitch.error.code).toBe("PITCH_REQUIRED");
+
+    // Assign BOTH R1-M01 and R1-M02 to pitch-1
+    for (const id of ["R1-M01", "R1-M02"]) {
+      const a = planMatchPitchAssign(state, {
+        matchId: id,
+        pitchId: pitch1.id,
+        expectedVersion: getMatch(state, id).version,
+      });
+      expect(a.ok).toBe(true);
+      if (a.ok) {
+        state = {
+          ...state,
+          matches: applyMatchUpdates(state.matches, a.value.updatedMatches),
+        };
+      }
+    }
+
+    // Wrong referee (ref-2) gets 403 NOT_ASSIGNED_TO_PITCH on pitch-1
+    const wrongRef = planMatchStart(state, {
+      matchId: "R1-M01",
+      expectedVersion: getMatch(state, "R1-M01").version,
+      actorUserId: "ref-2",
+      actorRole: "score_admin",
+    });
+    expect(wrongRef.ok).toBe(false);
+    if (!wrongRef.ok) {
+      expect(wrongRef.error.code).toBe("NOT_ASSIGNED_TO_PITCH");
+      expect(wrongRef.error.httpStatus).toBe(403);
+    }
+
+    // Cannot end an unstarted ready match
+    const endUnstarted = planMatchEnd(state, {
+      matchId: "R1-M01",
+      scoreA: 13,
+      scoreB: 7,
+      expectedVersion: getMatch(state, "R1-M01").version,
+      actorUserId: "ref-1",
+      actorRole: "score_admin",
+    });
+    expect(endUnstarted.ok).toBe(false);
+    if (!endUnstarted.ok) expect(endUnstarted.error.code).toBe("MATCH_NOT_STARTED");
+
+    // Assigned referee (ref-1) starts R1-M01 -> initializes 0-0 and status in_progress
+    const start1 = planMatchStart(state, {
+      matchId: "R1-M01",
+      expectedVersion: getMatch(state, "R1-M01").version,
+      actorUserId: "ref-1",
+      actorRole: "score_admin",
+      nowIso: "2026-07-01T10:00:00.000Z",
+    });
+    expect(start1.ok).toBe(true);
+    if (!start1.ok) return;
+    expect(start1.value.match.status).toBe("in_progress");
+    expect(start1.value.match.scoreA).toBe(0);
+    expect(start1.value.match.scoreB).toBe(0);
+    expect(start1.value.tournamentStatus).toBe("in_progress");
+    state = {
+      ...state,
+      tournamentStatus: start1.value.tournamentStatus,
+      matches: applyMatchUpdates(state.matches, start1.value.updatedMatches),
+    };
+    expect(getActiveRound(state.matches)).toBe(1);
+
+    // Starting R1-M02 on the SAME pitch while R1-M01 is in_progress -> 409 PITCH_BUSY
+    const pitchBusy = planMatchStart(state, {
+      matchId: "R1-M02",
+      expectedVersion: getMatch(state, "R1-M02").version,
+      actorUserId: "super-1",
+      actorRole: "super_admin",
+    });
+    expect(pitchBusy.ok).toBe(false);
+    if (!pitchBusy.ok) {
+      expect(pitchBusy.error.code).toBe("PITCH_BUSY");
+      expect(pitchBusy.error.details?.activeMatchId).toBe("R1-M01");
+    }
+
+    // Starting a match on pitch-2 as ref-1 (Super Admin override or same actor) while ref-1 already has R1-M01 in_progress -> 409 REFEREE_BUSY
+    const reassignM2 = planMatchPitchAssign(state, {
+      matchId: "R1-M02",
+      pitchId: pitch2.id,
+      expectedVersion: getMatch(state, "R1-M02").version,
+    });
+    expect(reassignM2.ok).toBe(true);
+    if (reassignM2.ok) {
+      const stateWithM2OnP2 = {
+        ...state,
+        matches: applyMatchUpdates(state.matches, reassignM2.value.updatedMatches),
+      };
+      const refBusy = planMatchStart(stateWithM2OnP2, {
+        matchId: "R1-M02",
+        expectedVersion: getMatch(stateWithM2OnP2, "R1-M02").version,
+        actorUserId: "ref-1",
+        actorRole: "super_admin",
+      });
+      expect(refBusy.ok).toBe(false);
+      if (!refBusy.ok) {
+        expect(refBusy.error.code).toBe("REFEREE_BUSY");
+        expect(refBusy.error.details?.activeMatchId).toBe("R1-M01");
+      }
+    }
+
+    // Live score update allows tied score 6-6 without advancing winner
+    const liveTie = planLiveScoreUpdate(state, {
+      matchId: "R1-M01",
+      scoreA: 6,
+      scoreB: 6,
+      expectedVersion: getMatch(state, "R1-M01").version,
+      actorUserId: "ref-1",
+      actorRole: "score_admin",
+    });
+    expect(liveTie.ok).toBe(true);
+    if (!liveTie.ok) return;
+    expect(liveTie.value.match.scoreA).toBe(6);
+    expect(liveTie.value.match.scoreB).toBe(6);
+    expect(liveTie.value.match.winnerTeamId).toBeNull();
+    expect(liveTie.value.match.status).toBe("in_progress");
+    state = {
+      ...state,
+      matches: applyMatchUpdates(state.matches, liveTie.value.updatedMatches),
+    };
+
+    // Pause R1-M01 -> allows starting R1-M02 on pitch-1!
+    const pause1 = planMatchPause(state, {
+      matchId: "R1-M01",
+      expectedVersion: getMatch(state, "R1-M01").version,
+      actorUserId: "ref-1",
+      actorRole: "score_admin",
+      nowIso: "2026-07-01T10:15:00.000Z",
+    });
+    expect(pause1.ok).toBe(true);
+    if (!pause1.ok) return;
+    expect(pause1.value.match.status).toBe("paused");
+    expect(pause1.value.match.pausedAt).toBe("2026-07-01T10:15:00.000Z");
+    state = {
+      ...state,
+      matches: applyMatchUpdates(state.matches, pause1.value.updatedMatches),
+    };
+
+    // Now ref-1 CAN start R1-M02 on pitch-1 because R1-M01 is paused!
+    const start2 = planMatchStart(state, {
+      matchId: "R1-M02",
+      expectedVersion: getMatch(state, "R1-M02").version,
+      actorUserId: "ref-1",
+      actorRole: "score_admin",
+      nowIso: "2026-07-01T10:16:00.000Z",
+    });
+    expect(start2.ok).toBe(true);
+    if (!start2.ok) return;
+    state = {
+      ...state,
+      matches: applyMatchUpdates(state.matches, start2.value.updatedMatches),
+    };
+
+    // Attempting to resume R1-M01 while R1-M02 is in_progress -> 409 PITCH_BUSY
+    const resumeBlocked = planMatchResume(state, {
+      matchId: "R1-M01",
+      expectedVersion: getMatch(state, "R1-M01").version,
+      actorUserId: "ref-1",
+      actorRole: "score_admin",
+    });
+    expect(resumeBlocked.ok).toBe(false);
+    if (!resumeBlocked.ok) expect(resumeBlocked.error.code).toBe("PITCH_BUSY");
+
+    // End R1-M02 with non-tied score (13-9) -> frees pitch-1 and ref-1!
+    const tieEnd = planMatchEnd(state, {
+      matchId: "R1-M02",
+      scoreA: 10,
+      scoreB: 10,
+      expectedVersion: getMatch(state, "R1-M02").version,
+      actorUserId: "ref-1",
+      actorRole: "score_admin",
+    });
+    expect(tieEnd.ok).toBe(false);
+    if (!tieEnd.ok) expect(tieEnd.error.code).toBe("TIED_SCORE");
+
+    const end2 = planMatchEnd(state, {
+      matchId: "R1-M02",
+      scoreA: 13,
+      scoreB: 9,
+      expectedVersion: getMatch(state, "R1-M02").version,
+      actorUserId: "ref-1",
+      actorRole: "score_admin",
+      nowIso: "2026-07-01T10:30:00.000Z",
+    });
+    expect(end2.ok).toBe(true);
+    if (!end2.ok) return;
+    expect(end2.value.parentMatch?.teamBId).toBe("t3");
+    state = {
+      ...state,
+      matches: applyMatchUpdates(state.matches, end2.value.updatedMatches),
+    };
+
+    // Now resume R1-M01 and end it (13-7) -> R2-M01 becomes ready!
+    const resume1 = planMatchResume(state, {
+      matchId: "R1-M01",
+      expectedVersion: getMatch(state, "R1-M01").version,
+      actorUserId: "ref-1",
+      actorRole: "score_admin",
+      nowIso: "2026-07-01T10:31:00.000Z",
+    });
+    expect(resume1.ok).toBe(true);
+    if (!resume1.ok) return;
+    expect(resume1.value.match.status).toBe("in_progress");
+    expect(resume1.value.match.pausedAt).toBeNull();
+    state = {
+      ...state,
+      matches: applyMatchUpdates(state.matches, resume1.value.updatedMatches),
+    };
+
+    const end1 = planMatchEnd(state, {
+      matchId: "R1-M01",
+      scoreA: 13,
+      scoreB: 7,
+      expectedVersion: getMatch(state, "R1-M01").version,
+      actorUserId: "ref-1",
+      actorRole: "score_admin",
+      nowIso: "2026-07-01T10:40:00.000Z",
+    });
+    expect(end1.ok).toBe(true);
+    if (!end1.ok) return;
+    expect(end1.value.parentMatch?.status).toBe("ready");
+    state = {
+      ...state,
+      matches: applyMatchUpdates(state.matches, end1.value.updatedMatches),
+    };
+
+    // Start R2-M01 (in_progress) -> blocks winner-flip AND undo on R1-M01!
+    const assignR2 = planMatchPitchAssign(state, {
+      matchId: "R2-M01",
+      pitchId: pitch1.id,
+      expectedVersion: getMatch(state, "R2-M01").version,
+    });
+    expect(assignR2.ok).toBe(true);
+    if (assignR2.ok) {
+      state = {
+        ...state,
+        matches: applyMatchUpdates(state.matches, assignR2.value.updatedMatches),
+      };
+    }
+    const startR2 = planMatchStart(state, {
+      matchId: "R2-M01",
+      expectedVersion: getMatch(state, "R2-M01").version,
+      actorUserId: "ref-1",
+      actorRole: "score_admin",
+    });
+    expect(startR2.ok).toBe(true);
+    if (startR2.ok) {
+      state = {
+        ...state,
+        matches: applyMatchUpdates(state.matches, startR2.value.updatedMatches),
+      };
+    }
+
+    const blockedFlip = planScoreUpdate(state, {
+      matchId: "R1-M01",
+      scoreA: 7,
+      scoreB: 13,
+      expectedVersion: getMatch(state, "R1-M01").version,
+      actorUserId: "ref-1",
+      actorRole: "score_admin",
+    });
+    expect(blockedFlip.ok).toBe(false);
+    if (!blockedFlip.ok) {
+      expect(blockedFlip.error.code).toBe("DOWNSTREAM_MATCH_SCORED");
+    }
+
+    const blockedUndo = planScoreUndo(state, {
+      matchId: "R1-M01",
+      expectedVersion: getMatch(state, "R1-M01").version,
+      actorUserId: "ref-1",
+      actorRole: "score_admin",
+    });
+    expect(blockedUndo.ok).toBe(false);
+    if (!blockedUndo.ok) {
+      expect(blockedUndo.error.code).toBe("DOWNSTREAM_MATCH_SCORED");
+    }
+
+    // Cascade reset from R1-M01 clears active R2-M01 and preserves pitchId on both matches!
+    const cascade = planCascadeReset(state, {
+      matchId: "R1-M01",
+      confirmPhrase: "RESET R1-M01",
+    });
+    expect(cascade.ok).toBe(true);
+    if (!cascade.ok) return;
+    expect(cascade.value.resetMatchIds).toEqual(["R1-M01", "R2-M01"]);
+    const resetR1 = cascade.value.updatedMatches.find((m) => m.id === "R1-M01")!;
+    const resetR2 = cascade.value.updatedMatches.find((m) => m.id === "R2-M01")!;
+    expect(resetR1.pitchId).toBe(pitch1.id);
+    expect(resetR1.startedAt).toBeNull();
+    expect(resetR2.pitchId).toBe(pitch1.id);
+    expect(resetR2.status).toBe("pending");
+    expect(resetR2.startedAt).toBeNull();
+  });
+
+  it("computes Player UI helpers getTeamNextMatch (ST-005) and getProjectedRouteToFinal (ST-003)", () => {
+    let state = makeEmptyState();
+    state = addTeamOrThrow(state, "t1", "Team 1", 1);
+    state = addTeamOrThrow(state, "t2", "Team 2", 2);
+    state = addTeamOrThrow(state, "t3", "Team 3", 3);
+    state = setByeOrThrow(state, 4, true);
+
+    // Team 1 is in R1-M01 (ready) -> next match is R1-M01, projected route has R2..R6
+    expect(getTeamNextMatch(state.matches, "t1")?.id).toBe("R1-M01");
+    expect(getProjectedRouteToFinal(state.matches, "t1")).toEqual({
+      playedMatchIds: ["R1-M01"],
+      projectedMatchIds: ["R2-M01", "R3-M01", "R4-M01", "R5-M01", "R6-M01"],
+      isEliminated: false,
+      isChampion: false,
+    });
+
+    // Team 3 got a R1 BYE -> next match skips BYE and returns R2-M01!
+    expect(getTeamNextMatch(state.matches, "t3")?.id).toBe("R2-M01");
+    expect(getProjectedRouteToFinal(state.matches, "t3")).toEqual({
+      playedMatchIds: ["R1-M02", "R2-M01"],
+      projectedMatchIds: ["R3-M01", "R4-M01", "R5-M01", "R6-M01"],
+      isEliminated: false,
+      isChampion: false,
+    });
+
+    // Score R1-M01 (t1 beats t2) -> t2 is eliminated (nextMatch=null, projectedMatchIds=[]), t1 advances to R2-M01
+    state = scoreMatchOrThrow(state, "R1-M01", 13, 4);
+    expect(getTeamNextMatch(state.matches, "t2")).toBeNull();
+    expect(getProjectedRouteToFinal(state.matches, "t2")).toEqual({
+      playedMatchIds: ["R1-M01"],
+      projectedMatchIds: [],
+      isEliminated: true,
+      isChampion: false,
+    });
+    expect(getTeamNextMatch(state.matches, "t1")?.id).toBe("R2-M01");
+    expect(getProjectedRouteToFinal(state.matches, "t1")).toEqual({
+      playedMatchIds: ["R1-M01", "R2-M01"],
+      projectedMatchIds: ["R3-M01", "R4-M01", "R5-M01", "R6-M01"],
+      isEliminated: false,
+      isChampion: false,
+    });
   });
 });
