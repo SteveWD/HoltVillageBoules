@@ -74,17 +74,26 @@ describe("Client snapshot store & monotonic revision guard", () => {
     expect(shouldAcceptSnapshot(rev5, newTournamentRev1)).toBe(true);
   });
 
-  it("diffs changed matches accurately for live update flash highlights", () => {
+  it("diffs changed matches accurately for live update flash highlights (including pitch and lifecycle fields)", () => {
     const prev = makeSnapshot(1);
     const next = makeSnapshot(2);
     next.matches = next.matches.map((m) =>
       m.id === "R1-M01"
         ? { ...m, scoreA: 13, scoreB: 7, winnerTeamId: "t1", status: "completed" }
-        : m,
+        : m.id === "R1-M02"
+          ? { ...m, pitchId: "pitch-1" }
+          : m.id === "R1-M03"
+            ? { ...m, startedAt: "2026-07-01T10:05:00.000Z" }
+            : m,
     );
 
+    expect(SNAPSHOT_STORAGE_KEY).toBe("hvb_snapshot_v2");
     expect(diffUpdatedMatchIds(null, next)).toEqual([]);
-    expect(diffUpdatedMatchIds(prev, next)).toEqual(["R1-M01"]);
+    expect(diffUpdatedMatchIds(prev, next)).toEqual([
+      "R1-M01",
+      "R1-M02",
+      "R1-M03",
+    ]);
     expect(diffUpdatedMatchIds(next, next)).toEqual([]);
   });
 

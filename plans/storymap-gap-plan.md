@@ -252,31 +252,31 @@ Execute these phases in order. Do not advance to the next phase until all accept
   - Update `GET /api/admin/backup/export` and `POST /api/admin/backup/restore` to export/restore `pitches` and match lifecycle fields (`version: 2`, keeping `version: 1` restore support).
 - [x] Add & update Workers integration tests (`tests/integration/pitches-lifecycle.test.ts`, plus updates to `rbac.test.ts`, `scoring-concurrency.test.ts`, `resilience.test.ts`) verifying every `SA-003..005` and `RE-002..006` rule, including simultaneous Start Match race conditions on the same pitch/referee (`200` + `409`), pitch lock once started, privacy leak checks, and backup v2 round-trip.
 - [x] **Done when:** All unit & Workers integration tests (`npm test`) pass cleanly.
-- [ ] **Phase C review follow-ups (non-blocking polish):**
+- [x] **Phase C review follow-ups (non-blocking polish):**
   - **Backup restore referee eligibility (`src/worker/routes/admin.ts`):** In `POST /api/admin/backup/restore`, query `SELECT id, role, is_active FROM users` and only retain `pitch.refereeUserId` when the referenced user is an active `score_admin` (still keeping `startedByUserId`/`scoredByUserId` for any existing user ID for historical attribution). Add a regression test in `tests/integration/pitches-lifecycle.test.ts`.
   - **Google Sheets v1 → v2 upgrade guard (`scripts/google-sheets-sync.gs`):** In `setupTabs()` and `syncContinueOfflineValues_()`, also detect legacy v1 layouts where `D1 !== "Pitch"` so existing spreadsheets upgrade cleanly to the new `Pitch` column and shifted `Continue_Offline` formulas without requiring a manual tab wipe.
 
 ### Phase D — Frontend: Player Experience (`ST-002..005`), Referee Portal (`RE-001..006`) & SuperAdmin Pitch/Referee Setup (`SA-002..005`)
-- [ ] Update `src/client/lib/api.ts` and `src/client/lib/snapshot-store.ts` with typed Pitch & Match Lifecycle API methods, `identifier` login support, `SNAPSHOT_STORAGE_KEY = "hvb_snapshot_v2"`, and `diffUpdatedMatchIds` tracking `pitchId` / `startedAt` / `pausedAt` changes.
-- [ ] Update Public Player UI (`PublicRoundView.tsx`, `PublicBracketView.tsx`, `Header.tsx`):
+- [x] Update `src/client/lib/api.ts` and `src/client/lib/snapshot-store.ts` with typed Pitch & Match Lifecycle API methods, `identifier` login support, `SNAPSHOT_STORAGE_KEY = "hvb_snapshot_v2"`, and `diffUpdatedMatchIds` tracking `pitchId` / `startedAt` / `pausedAt` changes.
+- [x] Update Public Player UI (`PublicRoundView.tsx`, `PublicBracketView.tsx`, `Header.tsx`):
   - Display **Pitch badge** (`Pitch 1` / `Pitch TBD`) on every match card and bracket node (`ST-004`).
   - Display distinct **`● LIVE`** (`in_progress`) and **`⏸ PAUSED`** (`paused`) badges with live current scores (without winner checkmark until `completed`) (`RE-004`, `RE-005`).
   - Display a highlighted **"Next Match"** card (with match ID, round, opponent, status, and **Pitch**) for searched/selected teams in both Round View and Bracket View (`ST-005`).
   - Highlight the **full projected route to the Final (`R6-M01`)** in `PublicBracketView` when a team is selected — solid emerald for played/active path, dashed emerald connectors + soft ring for remaining projected rounds (`ST-003`).
   - Show explicit `"No team matches …"` empty state in `PublicBracketView`'s search dropdown (`ST-002`).
-- [ ] Update Auth & Admin Shell (`LoginModal.tsx`, `AdminPortal.tsx`):
+- [x] Update Auth & Admin Shell (`LoginModal.tsx`, `AdminPortal.tsx`):
   - Change login field to **"Email or Username"**.
   - Display `@username` alongside display name and relabel `score_admin` role badge & tab from `"Score Admin"` to **"Referee"** (`RE-001`).
-- [ ] Upgrade Referee Portal (`ScoreAdminPanel.tsx`):
+- [x] Upgrade Referee Portal (`ScoreAdminPanel.tsx`):
   - Show **"Your Assigned Pitch"** banner (`RE-003`) and default Referees to **`My Matches`** filter (`RE-002`), highlighting matches on their pitch and showing non-assigned matches read-only (Super Admin retains full access across all pitches).
   - Show a sticky **"Active Match"** banner when the Referee has an `in_progress` match.
   - Implement touch-friendly match lifecycle controls: **Start Match** (disabled with clear reason if pitch missing or another match is `in_progress`), **Live Score +/-** + **Save Live Score** (ties allowed), **Pause Match**, **Resume Match**, **End Match & Advance Winner** (disabled on ties, explicit confirmation), **Amend Final Score** on `completed` matches, and **Undo Score** (preserving `409` conflict dialog & network-drop `Idempotency-Key` retries).
-- [ ] Upgrade SuperAdmin Portal (`SuperAdminPanel.tsx`):
+- [x] Upgrade SuperAdmin Portal (`SuperAdminPanel.tsx`):
   - Add unique **Username** input to Create User form, display `@username` in users table, relabel `score_admin` as **"Referee"** (`SA-002`).
   - Add **Pitches & Referee Assignments** section: Add Pitch, Rename Pitch, Delete unassigned Pitch, and 1-to-1 Referee dropdown filtered to unassigned active Referees + current assignee (`SA-003`, `SA-005`).
   - Add **Match Pitch Assignments** section: round-filterable match list with Pitch selector per match (locked with lock badge once `in_progress`, `paused`, or `completed`) (`SA-004`).
   - Update `AUDIT_ACTIONS` dropdown with all new pitch & match lifecycle actions.
-- [ ] **Done when:** Typecheck (`tsc --noEmit`), unit tests, and production build (`npm run build`) pass with zero warnings/errors.
+- [x] **Done when:** Typecheck (`tsc --noEmit`), unit tests, and production build (`npm run build`) pass with zero warnings/errors.
 
 ### Phase E — End-to-End Verification, Documentation & Release Readiness
 - [ ] Update `tests/e2e/tournament-flow.spec.ts` to verify all 17 storymap stories end-to-end across Public, Referee, and Super Admin browser contexts (plus mobile `375×812`):

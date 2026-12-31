@@ -2,7 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   createIdempotencyKey,
+  loginRequest,
   setMatchScoreRequest,
+  startMatchRequest,
+  updateLiveScoreRequest,
 } from "../../src/client/lib/api";
 
 describe("Typed API client wrapper (src/client/lib/api.ts)", () => {
@@ -113,5 +116,44 @@ describe("Typed API client wrapper (src/client/lib/api.ts)", () => {
     expect((caught as ApiError).isNetworkError).toBe(true);
     expect((caught as ApiError).status).toBe(0);
     expect((caught as ApiError).code).toBe("NETWORK_ERROR");
+  });
+
+  it("sends identifier on loginRequest and Idempotency-Key on match lifecycle requests", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            user: { id: "u1", username: "ref.bob" },
+            match: { id: "R1-M01", version: 2, status: "in_progress" },
+            revision: 5,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    );
+
+    await loginRequest("ref.bob", "RefPass123!");
+    expect(fetchSpy.mock.calls[0][0]).toBe("/api/auth/login");
+    expect(JSON.parse(String(fetchSpy.mock.calls[0][1]?.body))).toEqual({
+      identifier: "ref.bob",
+      password: "RefPass123!",
+    });
+
+    await startMatchRequest("R1-M01", 1, "idem-start-1");
+    expect(fetchSpy.mock.calls[1][0]).toBe("/api/scores/matches/R1-M01/start");
+    expect(
+      (fetchSpy.mock.calls[1][1]?.headers as Record<string, string>)[
+        "Idempotency-Key"
+      ],
+    ).toBe("idem-start-1");
+
+    await updateLiveScoreRequest(
+      "R1-M01",
+      { scoreA: 6, scoreB: 6, expectedVersion: 2 },
+      "idem-live-1",
+    );
+    expect(fetchSpy.mock.calls[2][0]).toBe(
+      "/api/scores/matches/R1-M01/live-score",
+    );
+    expect(fetchSpy.mock.calls[2][1]?.method).toBe("PATCH");
   });
 });

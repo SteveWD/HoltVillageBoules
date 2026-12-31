@@ -31,7 +31,7 @@ type AdminTab = "teams" | "scores" | "super";
 const ROLE_BADGE_LABELS: Record<UserRole, string> = {
   super_admin: "Super Admin",
   team_admin: "Team Admin",
-  score_admin: "Score Admin",
+  score_admin: "Referee",
 };
 
 export function AdminPortal({
@@ -39,7 +39,8 @@ export function AdminPortal({
   onDataChanged,
   onBackToPublic,
 }: AdminPortalProps) {
-  const { user, isLoading, login, logout, changePassword } = useAuth(true);
+  const { user, isLoading, refreshUser, login, logout, changePassword } =
+    useAuth(true);
   const [showChangePassword, setShowChangePassword] = useState(false);
 
   const allowedTabs = useMemo<AdminTab[]>(() => {
@@ -97,7 +98,12 @@ export function AdminPortal({
                   </span>
                 </div>
                 <p className="text-xs font-medium text-slate-600">
-                  Signed in as {user.displayName} ({user.email})
+                  Signed in as{" "}
+                  <strong className="text-slate-800">{user.displayName}</strong>{" "}
+                  <span className="font-mono font-bold text-emerald-900">
+                    @{user.username}
+                  </span>{" "}
+                  · {user.email}
                 </p>
               </div>
             </div>
@@ -162,7 +168,7 @@ export function AdminPortal({
                 }`}
               >
                 <ClipboardCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                Score Admin
+                Referee
               </button>
             )}
             {allowedTabs.includes("super") && (
@@ -193,6 +199,7 @@ export function AdminPortal({
           allowedTabs.includes("scores") &&
           (snapshot ? (
             <ScoreAdminPanel
+              currentUser={user}
               snapshot={snapshot}
               onDataChanged={onDataChanged}
             />
@@ -206,7 +213,10 @@ export function AdminPortal({
           <SuperAdminPanel
             currentUser={user}
             snapshot={snapshot}
-            onDataChanged={onDataChanged}
+            onDataChanged={() => {
+              onDataChanged();
+              void refreshUser();
+            }}
           />
         )}
       </main>

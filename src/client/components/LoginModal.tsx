@@ -3,12 +3,12 @@ import { AlertCircle, ArrowLeft, KeyRound, Lock, Shield, X } from "lucide-react"
 import { ApiError } from "../lib/api";
 
 export interface LoginModalProps {
-  onLogin: (email: string, password: string) => Promise<unknown>;
+  onLogin: (identifier: string, password: string) => Promise<unknown>;
   onBackToPublic: () => void;
 }
 
 export function LoginModal({ onLogin, onBackToPublic }: LoginModalProps) {
-  const [email, setEmail] = useState("");
+  const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -18,7 +18,7 @@ export function LoginModal({ onLogin, onBackToPublic }: LoginModalProps) {
     setError(null);
     setSubmitting(true);
     try {
-      await onLogin(email.trim(), password);
+      await onLogin(identifier.trim(), password);
     } catch (err) {
       if (err instanceof ApiError) {
         setError(err.message);
@@ -49,10 +49,10 @@ export function LoginModal({ onLogin, onBackToPublic }: LoginModalProps) {
             </div>
             <div>
               <h1 className="text-xl font-extrabold tracking-tight text-slate-950">
-                Admin Sign In
+                Admin & Referee Sign In
               </h1>
               <p className="text-xs font-medium text-slate-600">
-                Holt Village Boules Tournament administration
+                Holt Village Boules Tournament portal
               </p>
             </div>
           </div>
@@ -70,19 +70,19 @@ export function LoginModal({ onLogin, onBackToPublic }: LoginModalProps) {
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
               <label
-                htmlFor="admin-email"
+                htmlFor="admin-identifier"
                 className="mb-1 block text-xs font-bold uppercase tracking-wide text-slate-700"
               >
-                Email
+                Email or Username
               </label>
               <input
-                id="admin-email"
-                type="email"
-                autoComplete="email"
+                id="admin-identifier"
+                type="text"
+                autoComplete="username"
                 required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="admin@holtboules.org"
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
+                placeholder="admin@holtboules.org or ref.bob"
                 className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-base font-medium text-slate-950 placeholder:text-slate-400 focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-700/20"
               />
             </div>

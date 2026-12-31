@@ -806,11 +806,19 @@ adminRoutes.post(
 
     const backup = parsed.data;
     const current = await getActiveTournament(c.env.DB);
-    const existingUsersRes = await c.env.DB.prepare("SELECT id FROM users").all<{
+    const existingUsersRes = await c.env.DB.prepare(
+      "SELECT id, role, is_active FROM users",
+    ).all<{
       id: string;
+      role: string;
+      is_active: number;
     }>();
-    const existingUserIds = new Set(
-      (existingUsersRes.results ?? []).map((u) => u.id),
+    const existingUsers = existingUsersRes.results ?? [];
+    const existingUserIds = new Set(existingUsers.map((u) => u.id));
+    const activeRefereeUserIds = new Set(
+      existingUsers
+        .filter((u) => u.role === "score_admin" && u.is_active === 1)
+        .map((u) => u.id),
     );
 
     const nowIso = new Date().toISOString();
@@ -845,7 +853,7 @@ adminRoutes.post(
 
     for (const pitch of backup.pitches) {
       const refereeUserId =
-        pitch.refereeUserId && existingUserIds.has(pitch.refereeUserId)
+        pitch.refereeUserId && activeRefereeUserIds.has(pitch.refereeUserId)
           ? pitch.refereeUserId
           : null;
       statements.push(

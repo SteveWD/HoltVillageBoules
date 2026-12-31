@@ -2,40 +2,58 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
+  Check,
   CheckCircle2,
   Download,
   FileJson,
   History,
   KeyRound,
   Lock,
+  MapPin,
+  Pencil,
+  Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   Settings,
+  Trash2,
   Unlock,
   Upload,
   UserPlus,
   Users,
   X,
 } from "lucide-react";
-import { getDownstreamMatchIds } from "../../shared/bracket";
+import {
+  ROUND_SHORT_NAMES,
+  getDownstreamMatchIds,
+  isMatchActiveOrCompleted,
+} from "../../shared/bracket";
 import { tournamentBackupSchema } from "../../shared/schemas";
 import type {
+  AdminPitch,
   AdminUser,
   AuditAction,
   AuditEntityType,
   AuditLogEntry,
   AuthUser,
   PublicSnapshot,
+  RoundNumber,
   TournamentBackup,
   UserRole,
 } from "../../shared/types";
 import {
   ApiError,
+  assignMatchPitchRequest,
+  assignPitchRefereeRequest,
   cascadeResetMatchRequest,
   createAdminUserRequest,
+  createPitchRequest,
+  deletePitchRequest,
   exportBackupRequest,
   fetchAdminUsers,
   fetchAuditLogs,
+  fetchPitches,
+  renamePitchRequest,
   restoreBackupRequest,
   updateAdminUserRequest,
   updateTournamentRequest,
@@ -50,8 +68,10 @@ export interface SuperAdminPanelProps {
 const ROLE_LABELS: Record<UserRole, string> = {
   super_admin: "Super Admin",
   team_admin: "Team Admin",
-  score_admin: "Score Admin",
+  score_admin: "Referee",
 };
+
+const ROUNDS: readonly RoundNumber[] = [1, 2, 3, 4, 5, 6];
 
 const AUDIT_ACTIONS: readonly AuditAction[] = [
   "TEAM_CREATE",
@@ -60,6 +80,17 @@ const AUDIT_ACTIONS: readonly AuditAction[] = [
   "TEAM_DELETE",
   "TEAM_BYE_SET",
   "TEAM_BYE_CLEAR",
+  "PITCH_CREATE",
+  "PITCH_RENAME",
+  "PITCH_DELETE",
+  "PITCH_REFEREE_ASSIGN",
+  "PITCH_REFEREE_CLEAR",
+  "MATCH_PITCH_ASSIGN",
+  "MATCH_START",
+  "MATCH_PAUSE",
+  "MATCH_RESUME",
+  "SCORE_LIVE_UPDATE",
+  "MATCH_END",
   "SCORE_SET",
   "SCORE_UPDATE",
   "SCORE_UNDO",
@@ -98,6 +129,7 @@ export function SuperAdminPanel({
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(true);
   const [newEmail, setNewEmail] = useState("");
+  const [newUsername, setNewUsername] = useState("");
   const [newDisplayName, setNewDisplayName] = useState("");
   const [newRole, setNewRole] = useState<UserRole>("score_admin");
   const [newTempPassword, setNewTempPassword] = useState("");
@@ -105,6 +137,17 @@ export function SuperAdminPanel({
     null,
   );
   const [resetPasswordValue, setResetPasswordValue] = useState("");
+
+  // Pitches state (SA-003, SA-005)
+  const [pitches, setPitches] = useState<AdminPitch[]>([]);
+  const [loadingPitches, setLoadingPitches] = useState(true);
+  const [newPitchName, setNewPitchName] = useState("");
+  const [editingPitchId, setEditingPitchId] = useState<string | null>(null);
+  const [editingPitchName, setEditingPitchName] = useState("");
+
+  // Match pitch assignment state (SA-004)
+  const [matchPitchRound, setMatchPitchRound] = useState<RoundNumber>(1);
+  const [matchPitchSearch, setMatchPitchSearch] = useState("");
 
   // Audit log state
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
@@ -139,6 +182,20 @@ export function SuperAdminPanel({
       );
     } finally {
       setLoadingUsers(false);
+    }
+  }, []);
+
+  const loadPitches = useCallback(async () => {
+    setLoadingPitches(true);
+    try {
+      const res = await fetchPitches();
+      setPitches(res.pitches);
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : "Failed to load pitches.",
+      );
+    } finally {
+      setLoadingPitches(false);
     }
   }, []);
 
@@ -179,13 +236,36 @@ export function SuperAdminPanel({
   }, [loadUsers]);
 
   useEffect(() => {
+    void loadPitches();
+  }, [loadPitches]);
+
+  useEffect(() => {
     void loadLogs();
   }, [loadLogs]);
 
-  const scoredMatches = useMemo(() => {
+  // Active referees for 1-to-1 assignment dropdowns (SA-005)
+  const activeReferees = useMemo(
+    () =>
+      users
+        .filter((u) => u.role === "score_admin" && u.isActive)
+        .sort((a, b) => a.displayName.localeCompare(b.displayName)),
+    [users],
+  );
+
+  const assignedRefereeIds = useMemo(
+    () =>
+      new Set(
+        pitches
+          .map((p) => p.refereeUserId)
+          .filter((id): id is string => id !== null),
+      ),
+    [pitches],
+  );
+
+  const resettableMatches = useMemo(() => {
     if (!snapshot) return [];
     return snapshot.matches
-      .filter((m) => m.status === "completed")
+      .filter((m) => isMatchActiveOrCompleted(m.status))
       .sort((a, b) => a.round - b.round || a.matchNumber - b.matchNumber);
   }, [snapshot]);
 
@@ -193,6 +273,28 @@ export function SuperAdminPanel({
     () => new Map((snapshot?.teams ?? []).map((t) => [t.id, t])),
     [snapshot],
   );
+
+  const pitchNameById = useMemo(
+    () => new Map(pitches.map((p) => [p.id, p.name])),
+    [pitches],
+  );
+
+  const filteredMatchesForPitchAssign = useMemo(() => {
+    if (!snapshot) return [];
+    const q = matchPitchSearch.trim().toLowerCase();
+    return snapshot.matches
+      .filter((m) => m.round === matchPitchRound && m.status !== "bye")
+      .filter((m) => {
+        if (!q) return true;
+        const nameA = m.teamAId ? (teamById.get(m.teamAId)?.name ?? "") : "";
+        const nameB = m.teamBId ? (teamById.get(m.teamBId)?.name ?? "") : "";
+        const pitchName = m.pitchId ? (pitchNameById.get(m.pitchId) ?? "") : "";
+        return `${m.id} ${nameA} ${nameB} ${pitchName}`
+          .toLowerCase()
+          .includes(q);
+      })
+      .sort((a, b) => a.position - b.position);
+  }, [snapshot, matchPitchRound, matchPitchSearch, teamById, pitchNameById]);
 
   const cascadePreviewIds = useMemo(() => {
     if (!cascadeMatchId) return [];
@@ -249,7 +351,131 @@ export function SuperAdminPanel({
     }
   };
 
-  // --- Users ---
+  // --- Pitches & Referee Assignments (SA-003, SA-005) ---
+
+  const handleCreatePitch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newPitchName.trim();
+    if (trimmed.length < 2) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await createPitchRequest({ name: trimmed });
+      setNewPitchName("");
+      showSuccess(`Added pitch "${res.pitch.name}".`);
+      await loadPitches();
+      onDataChanged();
+      void loadLogs();
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : "Failed to create pitch.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveRenamePitch = async (pitch: AdminPitch) => {
+    const trimmed = editingPitchName.trim();
+    if (trimmed.length < 2) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await renamePitchRequest(pitch.id, {
+        name: trimmed,
+        expectedVersion: pitch.version,
+      });
+      setEditingPitchId(null);
+      setEditingPitchName("");
+      showSuccess(`Renamed pitch to "${res.pitch.name}".`);
+      await loadPitches();
+      onDataChanged();
+      void loadLogs();
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : "Failed to rename pitch.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeletePitch = async (pitch: AdminPitch) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await deletePitchRequest(pitch.id);
+      showSuccess(`Deleted pitch "${pitch.name}".`);
+      await loadPitches();
+      onDataChanged();
+      void loadLogs();
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : "Failed to delete pitch.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAssignReferee = async (
+    pitch: AdminPitch,
+    refereeUserId: string | null,
+  ) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await assignPitchRefereeRequest(pitch.id, {
+        refereeUserId,
+        expectedVersion: pitch.version,
+      });
+      showSuccess(
+        refereeUserId
+          ? `Assigned ${res.pitch.refereeDisplayName ?? "Referee"} to ${res.pitch.name}.`
+          : `Unassigned Referee from ${res.pitch.name}.`,
+      );
+      await Promise.all([loadPitches(), loadUsers()]);
+      onDataChanged();
+      void loadLogs();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Failed to update Referee assignment.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // --- Match Pitch Assignment (SA-004) ---
+
+  const handleAssignMatchPitch = async (
+    matchId: string,
+    expectedVersion: number,
+    pitchId: string | null,
+  ) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await assignMatchPitchRequest(matchId, { pitchId, expectedVersion });
+      const label = pitchId ? (pitchNameById.get(pitchId) ?? "pitch") : "TBD";
+      showSuccess(`Assigned ${matchId} to ${label}.`);
+      await loadPitches();
+      onDataChanged();
+      void loadLogs();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Failed to assign pitch to match.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // --- Users (SA-002) ---
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -258,16 +484,18 @@ export function SuperAdminPanel({
     try {
       const res = await createAdminUserRequest({
         email: newEmail.trim(),
+        username: newUsername.trim().toLowerCase(),
         displayName: newDisplayName.trim(),
         role: newRole,
         temporaryPassword: newTempPassword,
         mustChangePassword: true,
       });
       setNewEmail("");
+      setNewUsername("");
       setNewDisplayName("");
       setNewTempPassword("");
       showSuccess(
-        `Created ${ROLE_LABELS[res.user.role]} account for ${res.user.email}.`,
+        `Created ${ROLE_LABELS[res.user.role]} account @${res.user.username} (${res.user.email}).`,
       );
       await loadUsers();
       void loadLogs();
@@ -287,10 +515,11 @@ export function SuperAdminPanel({
       await updateAdminUserRequest(user.id, { isActive: !user.isActive });
       showSuccess(
         user.isActive
-          ? `Disabled ${user.email} and revoked active sessions.`
-          : `Re-enabled ${user.email}.`,
+          ? `Disabled @${user.username}, revoked active sessions, and cleared any pitch assignment.`
+          : `Re-enabled @${user.username}.`,
       );
-      await loadUsers();
+      await Promise.all([loadUsers(), loadPitches()]);
+      onDataChanged();
       void loadLogs();
     } catch (err) {
       setError(
@@ -308,9 +537,10 @@ export function SuperAdminPanel({
     try {
       await updateAdminUserRequest(user.id, { role });
       showSuccess(
-        `Changed ${user.email} to ${ROLE_LABELS[role]} (sessions revoked).`,
+        `Changed @${user.username} to ${ROLE_LABELS[role]} (sessions revoked).`,
       );
-      await loadUsers();
+      await Promise.all([loadUsers(), loadPitches()]);
+      onDataChanged();
       void loadLogs();
     } catch (err) {
       setError(
@@ -332,7 +562,7 @@ export function SuperAdminPanel({
         mustChangePassword: true,
       });
       showSuccess(
-        `Reset password for ${resetPasswordUser.email} and revoked active sessions.`,
+        `Reset password for @${resetPasswordUser.username} and revoked active sessions.`,
       );
       setResetPasswordUser(null);
       setResetPasswordValue("");
@@ -413,8 +643,9 @@ export function SuperAdminPanel({
       setRestoreConfirmWord("");
       setModalError(null);
       showSuccess(
-        `Restored backup (${res.teamCount} teams, ${res.matchCount} matches) at Rev ${res.revision}.`,
+        `Restored backup (${res.pitchCount ?? 0} pitches, ${res.teamCount} teams, ${res.matchCount} matches) at Rev ${res.revision}.`,
       );
+      await Promise.all([loadPitches(), loadUsers()]);
       onDataChanged();
       void loadLogs();
     } catch (err) {
@@ -563,13 +794,325 @@ export function SuperAdminPanel({
         </div>
       </section>
 
-      {/* 2. Admin User Management */}
+      {/* 2. Pitches & 1-to-1 Referee Assignments (SA-003, SA-005) */}
+      <section
+        data-testid="pitches-section"
+        className="rounded-2xl border border-stone-300 bg-white p-5 shadow-xs"
+      >
+        <div className="mb-4 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <MapPin className="h-5 w-5 text-emerald-800" aria-hidden="true" />
+            <h2 className="text-base font-extrabold text-slate-950">
+              Pitches & Referee Assignments ({pitches.length})
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadPitches()}
+            className="inline-flex items-center gap-1 rounded-lg border border-stone-300 px-2.5 py-1 text-xs font-bold text-slate-800 hover:bg-stone-100"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${loadingPitches ? "animate-spin" : ""}`}
+              aria-hidden="true"
+            />
+            Refresh
+          </button>
+        </div>
+
+        <form
+          onSubmit={handleCreatePitch}
+          className="mb-4 flex flex-wrap gap-2 rounded-xl border border-stone-200 bg-stone-50 p-3"
+        >
+          <input
+            type="text"
+            required
+            minLength={2}
+            maxLength={40}
+            value={newPitchName}
+            onChange={(e) => setNewPitchName(e.target.value)}
+            placeholder="New pitch name (e.g. Pitch 1, Meadow Court)"
+            aria-label="New pitch name"
+            className="min-w-[220px] flex-1 rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-medium"
+          />
+          <button
+            type="submit"
+            disabled={busy || newPitchName.trim().length < 2}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-800 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-900 disabled:opacity-50"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            Add Pitch
+          </button>
+        </form>
+
+        {pitches.length === 0 ? (
+          <p className="py-4 text-center text-xs font-semibold text-slate-500">
+            No pitches added yet. Create pitches here, then assign each pitch a
+            Referee and schedule matches onto them below.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-stone-200 text-[11px] font-extrabold uppercase tracking-wide text-slate-600">
+                  <th className="py-2 pr-3">Pitch Name</th>
+                  <th className="py-2 pr-3">Assigned Referee (1-to-1)</th>
+                  <th className="py-2 pr-3">Matches</th>
+                  <th className="py-2 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-200">
+                {pitches.map((pitch) => {
+                  const isEditing = editingPitchId === pitch.id;
+                  const matchCount = pitch.assignedMatchCount ?? 0;
+                  // Filter dropdown to unassigned active Referees + THIS pitch's current Referee
+                  const availableRefs = activeReferees.filter(
+                    (ref) =>
+                      ref.id === pitch.refereeUserId ||
+                      !assignedRefereeIds.has(ref.id),
+                  );
+
+                  return (
+                    <tr
+                      key={pitch.id}
+                      data-testid={`pitch-row-${pitch.id}`}
+                    >
+                      <td className="py-2.5 pr-3">
+                        {isEditing ? (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={editingPitchName}
+                              onChange={(e) =>
+                                setEditingPitchName(e.target.value)
+                              }
+                              aria-label={`Rename ${pitch.name}`}
+                              className="w-44 rounded-lg border border-emerald-700 px-2 py-1 text-xs font-bold"
+                            />
+                            <button
+                              type="button"
+                              disabled={
+                                busy || editingPitchName.trim().length < 2
+                              }
+                              onClick={() => void handleSaveRenamePitch(pitch)}
+                              aria-label="Save pitch name"
+                              className="rounded-lg bg-emerald-800 p-1.5 text-white hover:bg-emerald-900"
+                            >
+                              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingPitchId(null)}
+                              aria-label="Cancel rename"
+                              className="rounded-lg border border-stone-300 p-1.5 text-slate-700 hover:bg-stone-100"
+                            >
+                              <X className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="font-extrabold text-slate-950">
+                            {pitch.name}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 pr-3">
+                        <select
+                          value={pitch.refereeUserId ?? ""}
+                          disabled={busy}
+                          onChange={(e) =>
+                            void handleAssignReferee(
+                              pitch,
+                              e.target.value === "" ? null : e.target.value,
+                            )
+                          }
+                          aria-label={`Referee for ${pitch.name}`}
+                          className="rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900 disabled:bg-stone-100"
+                        >
+                          <option value="">Unassigned</option>
+                          {availableRefs.map((ref) => (
+                            <option key={ref.id} value={ref.id}>
+                              {ref.displayName} (@{ref.username})
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="py-2.5 pr-3 tabular-nums font-semibold text-slate-700">
+                        {matchCount}
+                      </td>
+                      <td className="py-2.5 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              setEditingPitchId(pitch.id);
+                              setEditingPitchName(pitch.name);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-stone-300 px-2 py-1 text-xs font-bold text-slate-800 hover:bg-stone-100"
+                          >
+                            <Pencil className="h-3 w-3" aria-hidden="true" />
+                            Rename
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy || matchCount > 0}
+                            title={
+                              matchCount > 0
+                                ? "Unassign matches from this pitch before deleting"
+                                : "Delete pitch"
+                            }
+                            onClick={() => void handleDeletePitch(pitch)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-700/30 bg-rose-50 px-2 py-1 text-xs font-bold text-rose-900 hover:bg-rose-100 disabled:opacity-40"
+                          >
+                            <Trash2 className="h-3 w-3" aria-hidden="true" />
+                            Delete
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* 3. Match Pitch Assignments (SA-004) */}
+      <section
+        data-testid="match-pitch-assignments-section"
+        className="rounded-2xl border border-stone-300 bg-white p-5 shadow-xs"
+      >
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-extrabold text-slate-950">
+              Assign Pitches to Matches
+            </h2>
+            <p className="text-xs font-medium text-slate-600">
+              Pitches are publicly visible on every match and automatically lock
+              once a Referee starts the match.
+            </p>
+          </div>
+          <div className="relative w-full sm:w-56">
+            <Search
+              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={matchPitchSearch}
+              onChange={(e) => setMatchPitchSearch(e.target.value)}
+              placeholder="Filter match or team…"
+              className="w-full rounded-lg border border-stone-300 bg-stone-50 py-1.5 pl-8 pr-2.5 text-xs font-medium focus:border-emerald-700 focus:bg-white focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="mb-3 flex flex-wrap gap-1.5">
+          {ROUNDS.map((r) => (
+            <button
+              key={r}
+              type="button"
+              onClick={() => setMatchPitchRound(r)}
+              className={`rounded-lg border px-2.5 py-1 text-xs font-bold ${
+                matchPitchRound === r
+                  ? "border-emerald-900 bg-emerald-800 text-white"
+                  : "border-stone-300 bg-white text-slate-700 hover:bg-stone-100"
+              }`}
+            >
+              {ROUND_SHORT_NAMES[r]}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {filteredMatchesForPitchAssign.map((match) => {
+            const teamA = match.teamAId
+              ? (teamById.get(match.teamAId)?.name ?? "Team A")
+              : "TBD";
+            const teamB = match.teamBId
+              ? (teamById.get(match.teamBId)?.name ?? "Team B")
+              : "TBD";
+            const locked = isMatchActiveOrCompleted(match.status);
+            const currentPitchName = match.pitchId
+              ? (pitchNameById.get(match.pitchId) ?? "Assigned Pitch")
+              : "Pitch TBD";
+
+            return (
+              <div
+                key={match.id}
+                data-testid={`assign-pitch-match-${match.id}`}
+                className="flex flex-col justify-between gap-2 rounded-xl border border-stone-200 bg-stone-50 p-3 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-extrabold text-slate-950">
+                    {match.id}
+                  </span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold uppercase ${
+                      match.status === "in_progress"
+                        ? "bg-rose-600 text-white"
+                        : match.status === "paused"
+                          ? "bg-amber-200 text-amber-950"
+                          : match.status === "completed"
+                            ? "bg-emerald-100 text-emerald-950"
+                            : match.status === "ready"
+                              ? "bg-amber-100 text-amber-950"
+                              : "bg-stone-200 text-slate-700"
+                    }`}
+                  >
+                    {match.status === "in_progress" ? "LIVE" : match.status}
+                  </span>
+                </div>
+
+                <p className="truncate font-semibold text-slate-800">
+                  {teamA} <span className="text-slate-400">vs</span> {teamB}
+                </p>
+
+                {locked ? (
+                  <div
+                    data-testid={`match-pitch-locked-${match.id}`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-stone-200/70 px-2.5 py-1.5 text-[11px] font-bold text-slate-700"
+                  >
+                    <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">
+                      {currentPitchName} (Locked)
+                    </span>
+                  </div>
+                ) : (
+                  <select
+                    value={match.pitchId ?? ""}
+                    disabled={busy || pitches.length === 0}
+                    onChange={(e) =>
+                      void handleAssignMatchPitch(
+                        match.id,
+                        match.version,
+                        e.target.value === "" ? null : e.target.value,
+                      )
+                    }
+                    aria-label={`Pitch for ${match.id}`}
+                    className="w-full rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900 disabled:bg-stone-100"
+                  >
+                    <option value="">No pitch (TBD)</option>
+                    {pitches.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 4. Admin & Referee User Management (SA-002) */}
       <section className="rounded-2xl border border-stone-300 bg-white p-5 shadow-xs">
         <div className="mb-4 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Users className="h-5 w-5 text-emerald-800" aria-hidden="true" />
             <h2 className="text-base font-extrabold text-slate-950">
-              Admin Accounts ({users.length})
+              Admin & Referee Accounts ({users.length})
             </h2>
           </div>
           <button
@@ -585,16 +1128,31 @@ export function SuperAdminPanel({
           </button>
         </div>
 
-        {/* Add Admin Form */}
+        {/* Add Account Form */}
         <form
           onSubmit={handleCreateUser}
           className="mb-4 rounded-xl border border-stone-200 bg-stone-50 p-3.5"
         >
           <p className="mb-2.5 flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-slate-700">
-            <UserPlus className="h-3.5 w-3.5 text-emerald-800" aria-hidden="true" />
-            Add New Admin Account
+            <UserPlus
+              className="h-3.5 w-3.5 text-emerald-800"
+              aria-hidden="true"
+            />
+            Add New Admin or Referee Account
           </p>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+            <input
+              type="text"
+              required
+              minLength={3}
+              maxLength={32}
+              pattern="[a-zA-Z0-9._-]+"
+              value={newUsername}
+              onChange={(e) => setNewUsername(e.target.value)}
+              placeholder="Username (e.g. ref.bob)"
+              aria-label="New admin username"
+              className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-medium sm:col-span-2"
+            />
             <input
               type="email"
               required
@@ -612,7 +1170,7 @@ export function SuperAdminPanel({
               onChange={(e) => setNewDisplayName(e.target.value)}
               placeholder="Display name"
               aria-label="New admin display name"
-              className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-medium sm:col-span-3"
+              className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-medium sm:col-span-2"
             />
             <select
               value={newRole}
@@ -620,8 +1178,8 @@ export function SuperAdminPanel({
               aria-label="New admin role"
               className="rounded-lg border border-stone-300 bg-white px-2.5 py-2 text-xs font-bold text-slate-900 sm:col-span-2"
             >
+              <option value="score_admin">Referee</option>
               <option value="team_admin">Team Admin</option>
-              <option value="score_admin">Score Admin</option>
               <option value="super_admin">Super Admin</option>
             </select>
             <input
@@ -630,16 +1188,16 @@ export function SuperAdminPanel({
               minLength={10}
               value={newTempPassword}
               onChange={(e) => setNewTempPassword(e.target.value)}
-              placeholder="Temp password (10+ chars)"
+              placeholder="Temp password (10+)"
               aria-label="Temporary password"
               className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-medium sm:col-span-2"
             />
             <button
               type="submit"
               disabled={busy}
-              className="rounded-lg bg-emerald-800 px-3 py-2 text-xs font-extrabold text-white hover:bg-emerald-900 disabled:opacity-50 sm:col-span-2"
+              className="rounded-lg bg-emerald-800 px-3 py-2 text-xs font-extrabold text-white hover:bg-emerald-900 disabled:opacity-50 sm:col-span-1"
             >
-              Add Admin
+              Add
             </button>
           </div>
         </form>
@@ -649,9 +1207,9 @@ export function SuperAdminPanel({
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-stone-200 text-[11px] font-extrabold uppercase tracking-wide text-slate-600">
-                <th className="py-2 pr-3">Name & Email</th>
+                <th className="py-2 pr-3">Name, Username & Email</th>
                 <th className="py-2 pr-3">Role</th>
-                <th className="py-2 pr-3">Status</th>
+                <th className="py-2 pr-3">Status & Pitch</th>
                 <th className="py-2 text-right">Actions</th>
               </tr>
             </thead>
@@ -663,6 +1221,9 @@ export function SuperAdminPanel({
                     <td className="py-2.5 pr-3">
                       <p className="font-extrabold text-slate-950">
                         {u.displayName}{" "}
+                        <span className="font-mono text-[11px] font-bold text-emerald-900">
+                          @{u.username}
+                        </span>{" "}
                         {isSelf && (
                           <span className="text-[11px] font-bold text-emerald-800">
                             (You)
@@ -681,26 +1242,34 @@ export function SuperAdminPanel({
                         aria-label={`Role for ${u.email}`}
                         className="rounded-lg border border-stone-300 bg-white px-2 py-1 text-xs font-bold disabled:bg-stone-100"
                       >
+                        <option value="score_admin">Referee</option>
                         <option value="team_admin">Team Admin</option>
-                        <option value="score_admin">Score Admin</option>
                         <option value="super_admin">Super Admin</option>
                       </select>
                     </td>
                     <td className="py-2.5 pr-3">
-                      <span
-                        className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-bold ${
-                          u.isActive
-                            ? "bg-emerald-100 text-emerald-950"
-                            : "bg-rose-100 text-rose-900"
-                        }`}
-                      >
-                        {u.isActive ? "Active" : "Disabled"}
-                      </span>
-                      {u.mustChangePassword && (
-                        <span className="ml-1.5 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-950">
-                          Temp PW
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                            u.isActive
+                              ? "bg-emerald-100 text-emerald-950"
+                              : "bg-rose-100 text-rose-900"
+                          }`}
+                        >
+                          {u.isActive ? "Active" : "Disabled"}
                         </span>
-                      )}
+                        {u.mustChangePassword && (
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-950">
+                            Temp PW
+                          </span>
+                        )}
+                        {u.assignedPitch && (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-950">
+                            <MapPin className="h-2.5 w-2.5" aria-hidden="true" />
+                            {u.assignedPitch.name}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-2.5 text-right">
                       <div className="inline-flex flex-wrap justify-end gap-1.5">
@@ -739,7 +1308,7 @@ export function SuperAdminPanel({
         </div>
       </section>
 
-      {/* 3. Backups & Emergency Cascade Reset */}
+      {/* 5. Backups & Emergency Cascade Reset */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {/* JSON Backup Export / Restore */}
         <section className="rounded-2xl border border-stone-300 bg-white p-5 shadow-xs">
@@ -750,8 +1319,8 @@ export function SuperAdminPanel({
             </h2>
           </div>
           <p className="mb-4 text-xs font-medium text-slate-600">
-            Download a canonical snapshot of all teams, notes, and 63 matches,
-            or restore a previously exported backup atomically.
+            Download a canonical v2 snapshot of all pitches, teams, notes, and
+            63 matches, or restore a v1/v2 backup atomically.
           </p>
 
           <div className="flex flex-wrap gap-2.5">
@@ -787,8 +1356,9 @@ export function SuperAdminPanel({
             </h2>
           </div>
           <p className="mb-3 text-xs font-medium text-slate-700">
-            Clears a scored match and every affected downstream round along its
-            branch while preserving unrelated sibling matches.
+            Clears an active or scored match and every affected downstream round
+            along its branch while preserving pitch assignments and sibling
+            matches.
           </p>
 
           <form onSubmit={handleCascadeReset} className="space-y-2.5">
@@ -801,8 +1371,8 @@ export function SuperAdminPanel({
               aria-label="Select match to cascade reset"
               className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-bold text-slate-900"
             >
-              <option value="">Select a scored match…</option>
-              {scoredMatches.map((m) => {
+              <option value="">Select an active or scored match…</option>
+              {resettableMatches.map((m) => {
                 const nameA = m.teamAId
                   ? (teamById.get(m.teamAId)?.name ?? "Team A")
                   : "TBD";
@@ -811,7 +1381,8 @@ export function SuperAdminPanel({
                   : "TBD";
                 return (
                   <option key={m.id} value={m.id}>
-                    {m.id}: {nameA} {m.scoreA}–{m.scoreB} {nameB}
+                    {m.id} [{m.status}]: {nameA} {m.scoreA ?? 0}–{m.scoreB ?? 0}{" "}
+                    {nameB}
                   </option>
                 );
               })}
@@ -848,7 +1419,7 @@ export function SuperAdminPanel({
         </section>
       </div>
 
-      {/* 4. Filterable Audit Log Viewer */}
+      {/* 6. Filterable Audit Log Viewer */}
       <section className="rounded-2xl border border-stone-300 bg-white p-5 shadow-xs">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -869,6 +1440,7 @@ export function SuperAdminPanel({
             >
               <option value="">All Entities</option>
               <option value="match">Matches</option>
+              <option value="pitch">Pitches</option>
               <option value="team">Teams</option>
               <option value="user">Users</option>
               <option value="tournament">Tournament</option>
@@ -923,7 +1495,7 @@ export function SuperAdminPanel({
                         {entry.entityType}:{entry.entityId}
                       </span>
                       <span className="text-slate-600">
-                        by {entry.userEmail} ({entry.userRole})
+                        by {entry.userEmail} ({ROLE_LABELS[entry.userRole]})
                       </span>
                       {entry.tournamentRevision !== null && (
                         <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-bold text-emerald-900">
@@ -997,7 +1569,8 @@ export function SuperAdminPanel({
         >
           <div className="w-full max-w-md rounded-2xl border border-stone-300 bg-white p-6 shadow-xl">
             <h3 className="text-base font-extrabold text-slate-950">
-              Reset Password for {resetPasswordUser.displayName}
+              Reset Password for {resetPasswordUser.displayName} (@
+              {resetPasswordUser.username})
             </h3>
             <p className="mt-1 text-xs text-slate-600">
               All active sessions for {resetPasswordUser.email} will be revoked
@@ -1072,17 +1645,19 @@ export function SuperAdminPanel({
               </div>
             )}
 
-            <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 text-xs font-medium text-slate-800 space-y-1">
+            <div className="space-y-1 rounded-xl border border-stone-200 bg-stone-50 p-3 text-xs font-medium text-slate-800">
               <p>
                 <strong>Tournament:</strong> {pendingBackup.tournament.name}
               </p>
               <p>
-                <strong>Backup Revision:</strong> {pendingBackup.revision} (exported{" "}
+                <strong>Backup Version & Revision:</strong> v
+                {pendingBackup.version} · Rev {pendingBackup.revision} (exported{" "}
                 {new Date(pendingBackup.exportedAt).toLocaleString()})
               </p>
               <p>
-                <strong>Contents:</strong> {pendingBackup.teams.length} team/BYE
-                slots ·{" "}
+                <strong>Contents:</strong>{" "}
+                {"pitches" in pendingBackup ? pendingBackup.pitches.length : 0}{" "}
+                pitches · {pendingBackup.teams.length} team/BYE slots ·{" "}
                 {
                   pendingBackup.matches.filter((m) => m.status === "completed")
                     .length
@@ -1099,9 +1674,9 @@ export function SuperAdminPanel({
                 className="mt-0.5 h-4 w-4 accent-rose-700"
               />
               <span>
-                I understand this replaces all current teams and match scores
-                and immediately broadcasts the restored bracket to all live
-                viewers.
+                I understand this replaces all current pitches, teams, and match
+                scores and immediately broadcasts the restored bracket to all
+                live viewers.
               </span>
             </label>
 

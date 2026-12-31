@@ -1,5 +1,6 @@
 import type {
   AdminMatch,
+  AdminPitch,
   AdminTeam,
   AdminUser,
   ApiErrorResponse,
@@ -125,12 +126,12 @@ export function fetchMe(): Promise<AuthUser> {
 }
 
 export function loginRequest(
-  email: string,
+  identifier: string,
   password: string,
 ): Promise<{ user: AuthUser }> {
   return apiFetch<{ user: AuthUser }>("/api/auth/login", {
     method: "POST",
-    body: { email, password },
+    body: { identifier, password },
   });
 }
 
@@ -148,6 +149,71 @@ export function changePasswordRequest(
     method: "POST",
     body: { currentPassword, newPassword },
   });
+}
+
+// --- Pitch Management API ---
+
+export function fetchPitches(): Promise<{ pitches: AdminPitch[] }> {
+  return apiFetch<{ pitches: AdminPitch[] }>("/api/pitches");
+}
+
+export function createPitchRequest(payload: {
+  name: string;
+}): Promise<{ pitch: AdminPitch; revision: number }> {
+  return apiFetch<{ pitch: AdminPitch; revision: number }>("/api/pitches", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function renamePitchRequest(
+  pitchId: string,
+  payload: { name: string; expectedVersion: number },
+): Promise<{ pitch: AdminPitch; revision: number }> {
+  return apiFetch<{ pitch: AdminPitch; revision: number }>(
+    `/api/pitches/${encodeURIComponent(pitchId)}`,
+    {
+      method: "PATCH",
+      body: payload,
+    },
+  );
+}
+
+export function deletePitchRequest(
+  pitchId: string,
+): Promise<{ deletedId: string; revision: number }> {
+  return apiFetch<{ deletedId: string; revision: number }>(
+    `/api/pitches/${encodeURIComponent(pitchId)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
+export function assignPitchRefereeRequest(
+  pitchId: string,
+  payload: { refereeUserId: string | null; expectedVersion: number },
+): Promise<{ pitch: AdminPitch }> {
+  return apiFetch<{ pitch: AdminPitch }>(
+    `/api/pitches/${encodeURIComponent(pitchId)}/referee`,
+    {
+      method: "PUT",
+      body: payload,
+    },
+  );
+}
+
+export function assignMatchPitchRequest(
+  matchId: string,
+  payload: { pitchId: string | null; expectedVersion: number },
+): Promise<{ match: PublicMatch; revision: number }> {
+  return apiFetch<{ match: PublicMatch; revision: number }>(
+    `/api/pitches/matches/${encodeURIComponent(matchId)}`,
+    {
+      method: "PUT",
+      body: payload,
+    },
+  );
 }
 
 // --- Team Admin API ---
@@ -232,13 +298,94 @@ export function deleteTeamRequest(
   });
 }
 
-// --- Score Admin API ---
+// --- Referee / Match Lifecycle & Scoring API ---
+
+export interface MatchLifecycleResponse {
+  match: PublicMatch;
+  tournamentStatus?: TournamentStatus;
+  revision: number;
+}
 
 export interface ScoreMutationResponse {
   match: PublicMatch;
   parentMatch: PublicMatch | null;
   tournamentStatus: TournamentStatus;
   revision: number;
+}
+
+export function startMatchRequest(
+  matchId: string,
+  expectedVersion: number,
+  idempotencyKey: string,
+): Promise<MatchLifecycleResponse> {
+  return apiFetch<MatchLifecycleResponse>(
+    `/api/scores/matches/${encodeURIComponent(matchId)}/start`,
+    {
+      method: "POST",
+      body: { expectedVersion },
+      idempotencyKey,
+    },
+  );
+}
+
+export function pauseMatchRequest(
+  matchId: string,
+  expectedVersion: number,
+  idempotencyKey: string,
+): Promise<MatchLifecycleResponse> {
+  return apiFetch<MatchLifecycleResponse>(
+    `/api/scores/matches/${encodeURIComponent(matchId)}/pause`,
+    {
+      method: "POST",
+      body: { expectedVersion },
+      idempotencyKey,
+    },
+  );
+}
+
+export function resumeMatchRequest(
+  matchId: string,
+  expectedVersion: number,
+  idempotencyKey: string,
+): Promise<MatchLifecycleResponse> {
+  return apiFetch<MatchLifecycleResponse>(
+    `/api/scores/matches/${encodeURIComponent(matchId)}/resume`,
+    {
+      method: "POST",
+      body: { expectedVersion },
+      idempotencyKey,
+    },
+  );
+}
+
+export function updateLiveScoreRequest(
+  matchId: string,
+  payload: { scoreA: number; scoreB: number; expectedVersion: number },
+  idempotencyKey: string,
+): Promise<MatchLifecycleResponse> {
+  return apiFetch<MatchLifecycleResponse>(
+    `/api/scores/matches/${encodeURIComponent(matchId)}/live-score`,
+    {
+      method: "PATCH",
+      body: payload,
+      idempotencyKey,
+    },
+  );
+}
+
+export function endMatchRequest(
+  matchId: string,
+  payload: { scoreA: number; scoreB: number; expectedVersion: number },
+  idempotencyKey: string,
+): Promise<ScoreMutationResponse> {
+  return apiFetch<ScoreMutationResponse>(
+    `/api/scores/matches/${encodeURIComponent(matchId)}/end`,
+    {
+      method: "POST",
+      body: payload,
+      idempotencyKey,
+    },
+  );
 }
 
 export function setMatchScoreRequest(
@@ -279,6 +426,7 @@ export function fetchAdminUsers(): Promise<{ users: AdminUser[] }> {
 
 export function createAdminUserRequest(payload: {
   email: string;
+  username: string;
   displayName: string;
   role: UserRole;
   temporaryPassword: string;
@@ -293,6 +441,7 @@ export function createAdminUserRequest(payload: {
 export function updateAdminUserRequest(
   userId: string,
   payload: {
+    username?: string;
     displayName?: string;
     role?: UserRole;
     isActive?: boolean;
@@ -364,6 +513,7 @@ export function restoreBackupRequest(
 ): Promise<{
   restored: true;
   tournament?: PublicTournament;
+  pitchCount?: number;
   teamCount: number;
   matchCount: number;
   revision: number;

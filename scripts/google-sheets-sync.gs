@@ -64,7 +64,11 @@ function setupTabs() {
   }
 
   var matchesSheet = getOrCreateSheet_(ss, "Matches");
-  if (matchesSheet.getRange("A1").getValue() === "") {
+  if (
+    matchesSheet.getRange("A1").getValue() === "" ||
+    matchesSheet.getRange("D1").getValue() !== "Pitch"
+  ) {
+    matchesSheet.clearContents();
     matchesSheet
       .getRange("A1:L1")
       .setValues([
@@ -87,7 +91,11 @@ function setupTabs() {
   }
 
   var offlineSheet = getOrCreateSheet_(ss, "Continue_Offline");
-  if (offlineSheet.getRange("A1").getValue() === "") {
+  if (
+    offlineSheet.getRange("A1").getValue() === "" ||
+    offlineSheet.getRange("D1").getValue() !== "Pitch"
+  ) {
+    offlineSheet.clearContents();
     initializeContinueOfflineTab_(offlineSheet);
   }
 }
@@ -416,7 +424,11 @@ function initializeContinueOfflineTab_(sheet) {
 }
 
 function syncContinueOfflineValues_(sheet, matchRows) {
-  if (sheet.getRange("A1").getValue() === "") {
+  if (
+    sheet.getRange("A1").getValue() === "" ||
+    sheet.getRange("D1").getValue() !== "Pitch"
+  ) {
+    sheet.clearContents();
     initializeContinueOfflineTab_(sheet);
   }
   if (matchRows.length === 0) {

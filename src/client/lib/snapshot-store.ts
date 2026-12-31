@@ -1,7 +1,7 @@
 import { publicSnapshotSchema } from "../../shared/schemas";
 import type { PublicSnapshot } from "../../shared/types";
 
-export const SNAPSHOT_STORAGE_KEY = "hvb_snapshot_v1";
+export const SNAPSHOT_STORAGE_KEY = "hvb_snapshot_v2";
 
 export interface CachedSnapshotRecord {
   snapshot: PublicSnapshot;
@@ -54,12 +54,15 @@ export function diffUpdatedMatchIds(
       continue;
     }
     if (
+      (prev.pitchId ?? null) !== (match.pitchId ?? null) ||
       prev.teamAId !== match.teamAId ||
       prev.teamBId !== match.teamBId ||
       prev.scoreA !== match.scoreA ||
       prev.scoreB !== match.scoreB ||
       prev.winnerTeamId !== match.winnerTeamId ||
-      prev.status !== match.status
+      prev.status !== match.status ||
+      (prev.startedAt ?? null) !== (match.startedAt ?? null) ||
+      (prev.pausedAt ?? null) !== (match.pausedAt ?? null)
     ) {
       changed.push(match.id);
     }

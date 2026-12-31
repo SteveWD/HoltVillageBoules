@@ -513,6 +513,34 @@ describe("Phase C: Pitches API, 1-to-1 Referee Ownership, Match Lifecycle & Back
       pitch1.id,
     );
 
+    // Backup restore sanitizes pitch.refereeUserId if user is not an active score_admin
+    // while keeping startedByUserId/scoredByUserId for historical attribution
+    const backupWithIneligibleReferee: TournamentBackupV2 = {
+      ...backupV2,
+      pitches: backupV2.pitches.map((p) =>
+        p.id === pitch2.id
+          ? { ...p, refereeUserId: SEED_USERS.teamAdmin.id }
+          : p,
+      ),
+    };
+    const sanitizedRestoreRes = await apiRequest("/api/admin/backup/restore", {
+      method: "POST",
+      cookie: superCookie,
+      body: backupWithIneligibleReferee,
+    });
+    expect(sanitizedRestoreRes.status).toBe(200);
+    const pitchesAfterSanitized = (
+      (await (
+        await apiRequest("/api/pitches", { cookie: superCookie })
+      ).json()) as { pitches: AdminPitch[] }
+    ).pitches;
+    expect(
+      pitchesAfterSanitized.find((p) => p.id === pitch1.id)?.refereeUserId,
+    ).toBe(SEED_USERS.scoreAdmin.id);
+    expect(
+      pitchesAfterSanitized.find((p) => p.id === pitch2.id)?.refereeUserId,
+    ).toBeNull();
+
     // Restore a legacy v1 backup (without `pitches`) succeeds cleanly
     const legacyV1 = {
       version: 1 as const,

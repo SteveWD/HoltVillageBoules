@@ -44,6 +44,10 @@ export function Header({
       ).length
     : 0;
 
+  const liveMatchCount = snapshot
+    ? snapshot.matches.filter((m) => m.status === "in_progress").length
+    : 0;
+
   const activeRound = snapshot ? getActiveRound(snapshot.matches) : 1;
   const finalMatch = snapshot?.matches.find((m) => m.round === 6);
   const championName =
@@ -117,6 +121,18 @@ export function Header({
                     <span className="tabular-nums">
                       {completedCount}/63 decided
                     </span>
+                    {liveMatchCount > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1 font-bold text-rose-700 tabular-nums">
+                          <span
+                            className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-600"
+                            aria-hidden="true"
+                          />
+                          {liveMatchCount} live now
+                        </span>
+                      </>
+                    )}
                   </>
                 ) : (
                   <span>64-Team Knockout Draw</span>

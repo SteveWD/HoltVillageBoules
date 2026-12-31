@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  CalendarClock,
   CheckCircle2,
   GitBranch,
+  MapPin,
+  Pause,
   Search,
   Sparkles,
   Trophy,
@@ -13,6 +16,7 @@ import {
   TOTAL_ROUNDS,
   getActiveRound,
   getTeamMatchHistory,
+  getTeamNextMatch,
   matchesInRound,
 } from "../../shared/bracket";
 import type {
@@ -33,11 +37,28 @@ const ROUNDS: readonly RoundNumber[] = [1, 2, 3, 4, 5, 6];
 function getTeamCurrentStatus(
   team: PublicTeam,
   history: readonly PublicMatch[],
-): { label: string; tone: "emerald" | "amber" | "slate" } {
+  pitchNameById: ReadonlyMap<string, string>,
+): { label: string; tone: "emerald" | "amber" | "rose" | "slate" } {
   if (history.length === 0) {
     return { label: `Slot #${team.slotNumber}`, tone: "slate" };
   }
   const latest = history[history.length - 1];
+  const pitchLabel = latest.pitchId
+    ? (pitchNameById.get(latest.pitchId) ?? "Assigned Pitch")
+    : "Pitch TBD";
+
+  if (latest.status === "in_progress") {
+    return {
+      label: `LIVE NOW · ${ROUND_SHORT_NAMES[latest.round]} (${pitchLabel})`,
+      tone: "rose",
+    };
+  }
+  if (latest.status === "paused") {
+    return {
+      label: `PAUSED · ${ROUND_SHORT_NAMES[latest.round]} (${pitchLabel})`,
+      tone: "amber",
+    };
+  }
   if (latest.round === 6 && latest.status === "completed") {
     if (latest.winnerTeamId === team.id) {
       return { label: "Tournament Champion", tone: "emerald" };
@@ -64,7 +85,7 @@ function getTeamCurrentStatus(
   }
   if (latest.status === "ready") {
     return {
-      label: `Playing ${ROUND_SHORT_NAMES[latest.round]} (${latest.id})`,
+      label: `Next: ${ROUND_SHORT_NAMES[latest.round]} (${pitchLabel})`,
       tone: "amber",
     };
   }
@@ -77,6 +98,7 @@ function getTeamCurrentStatus(
 interface MatchCardProps {
   match: PublicMatch;
   teamById: ReadonlyMap<string, PublicTeam>;
+  pitchNameById: ReadonlyMap<string, string>;
   isUpdated: boolean;
   highlightTeamId?: string | null;
   onSelectTeam?: (teamId: string) => void;
@@ -86,6 +108,7 @@ interface MatchCardProps {
 function MatchCard({
   match,
   teamById,
+  pitchNameById,
   isUpdated,
   highlightTeamId,
   onSelectTeam,
@@ -94,34 +117,74 @@ function MatchCard({
   const teamA = match.teamAId ? (teamById.get(match.teamAId) ?? null) : null;
   const teamB = match.teamBId ? (teamById.get(match.teamBId) ?? null) : null;
 
+  const isDecided = match.status === "completed" || match.status === "bye";
   const isWinnerA =
-    match.winnerTeamId !== null && match.winnerTeamId === match.teamAId;
+    isDecided && match.winnerTeamId !== null && match.winnerTeamId === match.teamAId;
   const isWinnerB =
-    match.winnerTeamId !== null && match.winnerTeamId === match.teamBId;
+    isDecided && match.winnerTeamId !== null && match.winnerTeamId === match.teamBId;
+
+  const pitchName = match.pitchId
+    ? (pitchNameById.get(match.pitchId) ?? null)
+    : null;
 
   const statusBadge = (() => {
     switch (match.status) {
+      case "in_progress":
+        return (
+          <span
+            data-testid={`match-status-${match.id}`}
+            className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-2 py-0.5 text-[11px] font-extrabold uppercase tracking-wide text-white"
+          >
+            <span
+              className="h-1.5 w-1.5 animate-pulse rounded-full bg-white"
+              aria-hidden="true"
+            />
+            LIVE
+          </span>
+        );
+      case "paused":
+        return (
+          <span
+            data-testid={`match-status-${match.id}`}
+            className="inline-flex items-center gap-1 rounded-md bg-amber-200 px-2 py-0.5 text-[11px] font-extrabold uppercase tracking-wide text-amber-950"
+          >
+            <Pause className="h-2.5 w-2.5" aria-hidden="true" />
+            PAUSED
+          </span>
+        );
       case "completed":
         return (
-          <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-emerald-950">
+          <span
+            data-testid={`match-status-${match.id}`}
+            className="rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-emerald-950"
+          >
             Final
           </span>
         );
       case "ready":
         return (
-          <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-amber-950">
+          <span
+            data-testid={`match-status-${match.id}`}
+            className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-amber-950"
+          >
             Ready
           </span>
         );
       case "bye":
         return (
-          <span className="rounded-md bg-stone-200 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-slate-800">
+          <span
+            data-testid={`match-status-${match.id}`}
+            className="rounded-md bg-stone-200 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-slate-800"
+          >
             BYE
           </span>
         );
       default:
         return (
-          <span className="rounded-md bg-stone-100 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+          <span
+            data-testid={`match-status-${match.id}`}
+            className="rounded-md bg-stone-100 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-slate-600"
+          >
             Pending
           </span>
         );
@@ -223,9 +286,13 @@ function MatchCard({
           className={`flex h-8 min-w-10 shrink-0 items-center justify-center rounded-md px-2 text-base tabular-nums ${
             isWinner
               ? "bg-emerald-800 font-extrabold text-white"
-              : score !== null
-                ? "bg-stone-100 font-bold text-slate-800"
-                : "text-slate-400"
+              : match.status === "in_progress" && score !== null
+                ? "bg-rose-50 font-extrabold text-rose-950 ring-1 ring-rose-300"
+                : match.status === "paused" && score !== null
+                  ? "bg-amber-50 font-extrabold text-amber-950 ring-1 ring-amber-300"
+                  : score !== null
+                    ? "bg-stone-100 font-bold text-slate-800"
+                    : "text-slate-400"
           }`}
         >
           {score !== null ? score : match.status === "bye" && isWinner ? "W" : "—"}
@@ -237,12 +304,18 @@ function MatchCard({
   return (
     <article
       data-testid={`match-card-${match.id}`}
-      className={`overflow-hidden rounded-xl border border-stone-300 bg-white shadow-xs transition ${
-        isUpdated ? "hvb-match-updated border-emerald-600" : ""
+      className={`overflow-hidden rounded-xl border bg-white shadow-xs transition ${
+        isUpdated
+          ? "hvb-match-updated border-emerald-600"
+          : match.status === "in_progress"
+            ? "border-rose-400 ring-1 ring-rose-200"
+            : match.status === "paused"
+              ? "border-amber-400"
+              : "border-stone-300"
       }`}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-stone-200 bg-stone-100/80 px-3 py-1.5">
-        <div className="flex items-center gap-2 text-xs font-bold text-slate-700">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-stone-200 bg-stone-100/80 px-3 py-1.5">
+        <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
           <span className="tabular-nums">#{match.matchNumber}</span>
           <span className="text-slate-400">·</span>
           <span>{match.id}</span>
@@ -256,6 +329,19 @@ function MatchCard({
           )}
         </div>
         <div className="flex items-center gap-1.5">
+          {match.status !== "bye" && (
+            <span
+              data-testid={`match-pitch-${match.id}`}
+              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-bold ${
+                pitchName
+                  ? "bg-sky-100 text-sky-950"
+                  : "bg-stone-200/80 text-slate-600"
+              }`}
+            >
+              <MapPin className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>{pitchName ?? "Pitch TBD"}</span>
+            </span>
+          )}
           {isUpdated && (
             <span className="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-1.5 py-0.5 text-[11px] font-bold text-white">
               <Sparkles className="h-3 w-3" aria-hidden="true" />
@@ -297,6 +383,11 @@ export function PublicRoundView({
   const teamById = useMemo(
     () => new Map(snapshot.teams.map((t) => [t.id, t])),
     [snapshot.teams],
+  );
+
+  const pitchNameById = useMemo(
+    () => new Map((snapshot.pitches ?? []).map((p) => [p.id, p.name])),
+    [snapshot.pitches],
   );
 
   const realTeams = useMemo(
@@ -445,13 +536,29 @@ export function PublicRoundView({
           ) : (
             matchingTeams.map((team) => {
               const history = getTeamMatchHistory(snapshot.matches, team.id);
-              const status = getTeamCurrentStatus(team, history);
+              const nextMatch = getTeamNextMatch(snapshot.matches, team.id);
+              const status = getTeamCurrentStatus(team, history, pitchNameById);
               const badgeClasses =
                 status.tone === "emerald"
                   ? "bg-emerald-100 text-emerald-950 border-emerald-700/30"
-                  : status.tone === "amber"
-                    ? "bg-amber-100 text-amber-950 border-amber-700/30"
-                    : "bg-stone-100 text-slate-800 border-stone-300";
+                  : status.tone === "rose"
+                    ? "bg-rose-100 text-rose-950 border-rose-700/30"
+                    : status.tone === "amber"
+                      ? "bg-amber-100 text-amber-950 border-amber-700/30"
+                      : "bg-stone-100 text-slate-800 border-stone-300";
+
+              const nextOpponentId =
+                nextMatch && nextMatch.teamAId === team.id
+                  ? nextMatch.teamBId
+                  : nextMatch && nextMatch.teamBId === team.id
+                    ? nextMatch.teamAId
+                    : null;
+              const nextOpponent = nextOpponentId
+                ? (teamById.get(nextOpponentId) ?? null)
+                : null;
+              const nextPitchName = nextMatch?.pitchId
+                ? (pitchNameById.get(nextMatch.pitchId) ?? null)
+                : null;
 
               return (
                 <div
@@ -481,10 +588,71 @@ export function PublicRoundView({
                         className="inline-flex items-center gap-1 rounded-lg border border-emerald-800 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-950 hover:bg-emerald-100"
                       >
                         <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
-                        Highlight in Bracket
+                        Route to Final
                       </button>
                     </div>
                   </div>
+
+                  {/* Highlighted Next Match Card (ST-004, ST-005) */}
+                  {nextMatch && (
+                    <div
+                      data-testid={`next-match-card-${team.id}`}
+                      className={`mb-3 rounded-xl border-2 p-3 ${
+                        nextMatch.status === "in_progress"
+                          ? "border-rose-500 bg-rose-50/70"
+                          : nextMatch.status === "paused"
+                            ? "border-amber-500 bg-amber-50/70"
+                            : "border-emerald-700 bg-emerald-50/70"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-emerald-950">
+                          <CalendarClock
+                            className="h-4 w-4 shrink-0 text-emerald-800"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {nextMatch.status === "in_progress"
+                              ? "Playing Live Now"
+                              : nextMatch.status === "paused"
+                                ? "Paused Match"
+                                : "Next Match"}
+                          </span>
+                          <span className="text-slate-400">·</span>
+                          <span>
+                            {nextMatch.id} ({ROUND_NAMES[nextMatch.round]})
+                          </span>
+                        </div>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-extrabold ${
+                            nextPitchName
+                              ? "bg-sky-700 text-white"
+                              : "bg-stone-200 text-slate-700"
+                          }`}
+                        >
+                          <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+                          {nextPitchName ?? "Pitch TBD"}
+                        </span>
+                      </div>
+
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-sm">
+                        <p className="font-bold text-slate-950">
+                          vs{" "}
+                          <span className="font-extrabold">
+                            {nextOpponent ? nextOpponent.name : "TBD (awaiting opponent)"}
+                          </span>
+                        </p>
+                        {(nextMatch.status === "in_progress" ||
+                          nextMatch.status === "paused") &&
+                          nextMatch.scoreA !== null &&
+                          nextMatch.scoreB !== null && (
+                            <span className="rounded-lg bg-white px-2.5 py-0.5 text-xs font-extrabold tabular-nums text-slate-950 ring-1 ring-stone-300">
+                              Score: {nextMatch.scoreA} – {nextMatch.scoreB}
+                            </span>
+                          )}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                     {history.map((match) => (
@@ -492,6 +660,7 @@ export function PublicRoundView({
                         key={match.id}
                         match={match}
                         teamById={teamById}
+                        pitchNameById={pitchNameById}
                         isUpdated={recentlyUpdatedMatchIds.has(match.id)}
                         highlightTeamId={team.id}
                         onSelectTeam={onInspectTeamInBracket}
@@ -560,7 +729,7 @@ export function PublicRoundView({
               {ROUND_NAMES[selectedRound]}
             </h2>
             <p className="text-xs font-semibold text-slate-600">
-              Tap any team to highlight their path in the full bracket
+              Tap any team to highlight their full route to the Final
             </p>
           </div>
 
@@ -571,6 +740,7 @@ export function PublicRoundView({
                 key={match.id}
                 match={match}
                 teamById={teamById}
+                pitchNameById={pitchNameById}
                 isUpdated={recentlyUpdatedMatchIds.has(match.id)}
                 onSelectTeam={onInspectTeamInBracket}
               />

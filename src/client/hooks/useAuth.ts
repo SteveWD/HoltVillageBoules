@@ -12,7 +12,7 @@ export interface UseAuthResult {
   user: AuthUser | null;
   isLoading: boolean;
   refreshUser: () => Promise<void>;
-  login: (email: string, password: string) => Promise<AuthUser>;
+  login: (identifier: string, password: string) => Promise<AuthUser>;
   logout: () => Promise<void>;
   changePassword: (
     currentPassword: string,
@@ -47,8 +47,8 @@ export function useAuth(enabled: boolean): UseAuthResult {
     void refreshUser();
   }, [enabled, refreshUser]);
 
-  const login = useCallback(async (email: string, password: string) => {
-    const res = await loginRequest(email, password);
+  const login = useCallback(async (identifier: string, password: string) => {
+    const res = await loginRequest(identifier, password);
     setUser(res.user);
     return res.user;
   }, []);

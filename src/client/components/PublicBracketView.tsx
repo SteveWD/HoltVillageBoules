@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  CalendarClock,
   CheckCircle2,
+  MapPin,
   RotateCcw,
   Search,
   Trophy,
@@ -11,7 +13,9 @@ import {
 import {
   ROUND_NAMES,
   ROUND_SHORT_NAMES,
+  getProjectedRouteToFinal,
   getTeamMatchHistory,
+  getTeamNextMatch,
 } from "../../shared/bracket";
 import type {
   PublicMatch,
@@ -27,14 +31,15 @@ export interface PublicBracketViewProps {
 }
 
 const ROUNDS: readonly RoundNumber[] = [1, 2, 3, 4, 5, 6];
-const CARD_WIDTH = 224;
-const CARD_HEIGHT = 78;
+const CARD_WIDTH = 236;
+const CARD_HEIGHT = 82;
 const COL_GAP = 48;
 const COL_PITCH = CARD_WIDTH + COL_GAP;
-const UNIT_HEIGHT = 92;
+const UNIT_HEIGHT = 96;
 const HEADER_HEIGHT = 44;
 const CANVAS_PAD_X = 24;
-const CANVAS_WIDTH = CANVAS_PAD_X * 2 + ROUNDS.length * CARD_WIDTH + (ROUNDS.length - 1) * COL_GAP;
+const CANVAS_WIDTH =
+  CANVAS_PAD_X * 2 + ROUNDS.length * CARD_WIDTH + (ROUNDS.length - 1) * COL_GAP;
 const CANVAS_HEIGHT = HEADER_HEIGHT + 32 * UNIT_HEIGHT + 24;
 
 const ZOOM_STEPS = [0.55, 0.7, 0.85, 1, 1.15, 1.3];
@@ -75,6 +80,11 @@ export function PublicBracketView({
     [snapshot.teams],
   );
 
+  const pitchNameById = useMemo(
+    () => new Map((snapshot.pitches ?? []).map((p) => [p.id, p.name])),
+    [snapshot.pitches],
+  );
+
   const realTeams = useMemo(
     () =>
       snapshot.teams
@@ -92,29 +102,43 @@ export function PublicBracketView({
     ? (teamById.get(highlightedTeamId) ?? null)
     : null;
 
-  const highlightedPathMatchIds = useMemo(() => {
+  // Full projected route to the Final R6-M01 (ST-003)
+  const routeInfo = useMemo(() => {
     if (!highlightedTeamId) {
-      return new Set<string>();
+      return null;
     }
-    return new Set(
-      getTeamMatchHistory(snapshot.matches, highlightedTeamId).map((m) => m.id),
-    );
+    return getProjectedRouteToFinal(snapshot.matches, highlightedTeamId);
   }, [snapshot.matches, highlightedTeamId]);
 
+  const playedMatchIdSet = useMemo(
+    () => new Set(routeInfo?.playedMatchIds ?? []),
+    [routeInfo],
+  );
+
+  const projectedMatchIdSet = useMemo(
+    () => new Set(routeInfo?.projectedMatchIds ?? []),
+    [routeInfo],
+  );
+
+  // Next Match for highlighted team (ST-005)
+  const highlightedNextMatch = useMemo(() => {
+    if (!highlightedTeamId) return null;
+    return getTeamNextMatch(snapshot.matches, highlightedTeamId);
+  }, [snapshot.matches, highlightedTeamId]);
+
+  const trimmedFilter = teamFilter.trim().toLowerCase();
   const filteredDropdownTeams = useMemo(() => {
-    const q = teamFilter.trim().toLowerCase();
-    if (!q) return [];
+    if (!trimmedFilter) return [];
     return realTeams
       .filter(
         (t) =>
-          t.name.toLowerCase().includes(q) ||
-          (t.players && t.players.toLowerCase().includes(q)),
+          t.name.toLowerCase().includes(trimmedFilter) ||
+          (t.players && t.players.toLowerCase().includes(trimmedFilter)),
       )
       .slice(0, 8);
-  }, [realTeams, teamFilter]);
+  }, [realTeams, trimmedFilter]);
 
   // Smoothly scroll to a highlighted team's Round 1 match ONLY when highlightedTeamId changes
-  // (never snap back on live score arrivals or zoom clicks)
   useEffect(() => {
     if (!highlightedTeamId || !scrollContainerRef.current) {
       return;
@@ -137,10 +161,11 @@ export function PublicBracketView({
     el.scrollTo({ left: Math.max(0, targetX), behavior: "smooth" });
   };
 
-  // Precompute SVG connector paths (base + highlighted overlay)
+  // Precompute SVG connector paths: base, solid played path, and dashed projected route
   const connectors = useMemo(() => {
     const basePaths: Array<{ id: string; d: string }> = [];
-    const highlightPaths: Array<{ id: string; d: string }> = [];
+    const playedPaths: Array<{ id: string; d: string }> = [];
+    const projectedPaths: Array<{ id: string; d: string }> = [];
 
     for (const match of snapshot.matches) {
       if (!match.nextMatchId) continue;
@@ -155,21 +180,36 @@ export function PublicBracketView({
       const midX = startX + COL_GAP / 2;
       const d = `M ${startX} ${childCoords.centerY} H ${midX} V ${parentCoords.centerY} H ${endX}`;
 
-      const isPathHighlighted =
+      const isPlayedEdge =
         highlightedTeamId !== null &&
+        (match.status === "completed" || match.status === "bye") &&
         match.winnerTeamId === highlightedTeamId &&
-        highlightedPathMatchIds.has(match.id) &&
-        highlightedPathMatchIds.has(parent.id);
+        playedMatchIdSet.has(match.id) &&
+        playedMatchIdSet.has(parent.id);
 
-      if (isPathHighlighted) {
-        highlightPaths.push({ id: `${match.id}->${parent.id}`, d });
+      const isProjectedEdge =
+        highlightedTeamId !== null &&
+        !isPlayedEdge &&
+        (playedMatchIdSet.has(match.id) || projectedMatchIdSet.has(match.id)) &&
+        projectedMatchIdSet.has(parent.id);
+
+      if (isPlayedEdge) {
+        playedPaths.push({ id: `${match.id}->${parent.id}`, d });
+      } else if (isProjectedEdge) {
+        projectedPaths.push({ id: `${match.id}->${parent.id}`, d });
       } else {
         basePaths.push({ id: `${match.id}->${parent.id}`, d });
       }
     }
 
-    return { basePaths, highlightPaths };
-  }, [snapshot.matches, matchById, highlightedTeamId, highlightedPathMatchIds]);
+    return { basePaths, playedPaths, projectedPaths };
+  }, [
+    snapshot.matches,
+    matchById,
+    highlightedTeamId,
+    playedMatchIdSet,
+    projectedMatchIdSet,
+  ]);
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
@@ -206,8 +246,9 @@ export function PublicBracketView({
     isBottom: boolean,
   ) => {
     const team = teamId ? (teamById.get(teamId) ?? null) : null;
+    const isDecided = match.status === "completed" || match.status === "bye";
     const isWinner =
-      match.winnerTeamId !== null && match.winnerTeamId === teamId;
+      isDecided && match.winnerTeamId !== null && match.winnerTeamId === teamId;
     const isSelectedTeam =
       highlightedTeamId !== null && teamId === highlightedTeamId;
 
@@ -221,7 +262,7 @@ export function PublicBracketView({
 
     return (
       <div
-        className={`flex h-[26px] items-center justify-between gap-1.5 px-2 text-xs ${rowBg} ${
+        className={`flex h-[28px] items-center justify-between gap-1.5 px-2 text-xs ${rowBg} ${
           isBottom ? "" : "border-b border-stone-200"
         }`}
       >
@@ -237,7 +278,7 @@ export function PublicBracketView({
                     highlightedTeamId === team.id ? null : team.id,
                   )
                 }
-                title={`Highlight ${team.name}'s path`}
+                title={`Highlight ${team.name}'s route to the Final`}
                 className={`flex w-full items-center gap-1 truncate text-left hover:underline ${
                   isWinner || isSelectedTeam ? "font-extrabold" : "font-semibold"
                 }`}
@@ -259,9 +300,13 @@ export function PublicBracketView({
           className={`shrink-0 rounded px-1 text-[11px] tabular-nums ${
             isWinner
               ? "bg-emerald-800 font-extrabold text-white"
-              : score !== null
-                ? "font-bold text-slate-700"
-                : "text-slate-400"
+              : match.status === "in_progress" && score !== null
+                ? "bg-rose-100 font-extrabold text-rose-950"
+                : match.status === "paused" && score !== null
+                  ? "bg-amber-100 font-extrabold text-amber-950"
+                  : score !== null
+                    ? "font-bold text-slate-700"
+                    : "text-slate-400"
           }`}
         >
           {score !== null ? score : match.status === "bye" && isWinner ? "W" : "–"}
@@ -269,6 +314,21 @@ export function PublicBracketView({
       </div>
     );
   };
+
+  const nextOpponentId =
+    highlightedNextMatch && highlightedTeamId
+      ? highlightedNextMatch.teamAId === highlightedTeamId
+        ? highlightedNextMatch.teamBId
+        : highlightedNextMatch.teamBId === highlightedTeamId
+          ? highlightedNextMatch.teamAId
+          : null
+      : null;
+  const nextOpponent = nextOpponentId
+    ? (teamById.get(nextOpponentId) ?? null)
+    : null;
+  const nextPitchName = highlightedNextMatch?.pitchId
+    ? (pitchNameById.get(highlightedNextMatch.pitchId) ?? null)
+    : null;
 
   return (
     <div className="mx-auto w-full max-w-[1440px] px-3 py-4 sm:px-6">
@@ -285,7 +345,7 @@ export function PublicBracketView({
               type="search"
               value={teamFilter}
               onChange={(e) => setTeamFilter(e.target.value)}
-              placeholder="Highlight team path…"
+              placeholder="Highlight team route…"
               aria-label="Highlight team path in bracket"
               className="w-full rounded-lg border border-stone-300 bg-stone-50 py-1.5 pl-8 pr-7 text-xs font-medium text-slate-900 placeholder:text-slate-500 focus:border-emerald-700 focus:bg-white focus:outline-none"
             />
@@ -300,36 +360,52 @@ export function PublicBracketView({
               </button>
             )}
 
-            {filteredDropdownTeams.length > 0 && (
-              <ul className="absolute left-0 top-full z-20 mt-1 max-h-60 w-full overflow-y-auto rounded-lg border border-stone-300 bg-white py-1 shadow-lg">
-                {filteredDropdownTeams.map((team) => (
-                  <li key={team.id}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSelectHighlightTeam(team.id);
-                        setTeamFilter("");
-                      }}
-                      className="block w-full px-3 py-1.5 text-left text-xs hover:bg-emerald-50"
-                    >
-                      <span className="font-bold text-slate-900">
-                        {team.name}
-                      </span>
-                      {team.players && (
-                        <span className="ml-1.5 text-slate-500">
-                          ({team.players})
-                        </span>
-                      )}
-                    </button>
-                  </li>
-                ))}
-              </ul>
+            {/* Search Dropdown + Explicit Empty State (ST-002) */}
+            {trimmedFilter.length > 0 && (
+              <div
+                data-testid="bracket-search-dropdown"
+                className="absolute left-0 top-full z-20 mt-1 max-h-60 w-full overflow-y-auto rounded-lg border border-stone-300 bg-white py-1 shadow-lg"
+              >
+                {filteredDropdownTeams.length === 0 ? (
+                  <p className="px-3 py-2 text-xs font-medium text-slate-600">
+                    No team matches{" "}
+                    <strong className="text-slate-900">
+                      "{teamFilter.trim()}"
+                    </strong>
+                    .
+                  </p>
+                ) : (
+                  <ul>
+                    {filteredDropdownTeams.map((team) => (
+                      <li key={team.id}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectHighlightTeam(team.id);
+                            setTeamFilter("");
+                          }}
+                          className="block w-full px-3 py-1.5 text-left text-xs hover:bg-emerald-50"
+                        >
+                          <span className="font-bold text-slate-900">
+                            {team.name}
+                          </span>
+                          {team.players && (
+                            <span className="ml-1.5 text-slate-500">
+                              ({team.players})
+                            </span>
+                          )}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             )}
           </div>
 
           {highlightedTeam && (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-800 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-950">
-              <span>Path: {highlightedTeam.name}</span>
+              <span>Route: {highlightedTeam.name}</span>
               <button
                 type="button"
                 onClick={() => onSelectHighlightTeam(null)}
@@ -396,6 +472,87 @@ export function PublicBracketView({
         </div>
       </div>
 
+      {/* Selected Team Route & Next Match Summary Card (ST-003, ST-004, ST-005) */}
+      {highlightedTeam && routeInfo && (
+        <div
+          data-testid="bracket-next-match-card"
+          className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-emerald-700 bg-emerald-50/90 px-4 py-2.5 shadow-xs"
+        >
+          <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm">
+            <CalendarClock
+              className="h-4 w-4 shrink-0 text-emerald-800"
+              aria-hidden="true"
+            />
+            <span className="font-extrabold text-slate-950">
+              {highlightedTeam.name}
+            </span>
+            {highlightedNextMatch ? (
+              <>
+                <span className="text-slate-400">·</span>
+                <span className="font-bold text-emerald-950">
+                  {highlightedNextMatch.status === "in_progress"
+                    ? "LIVE NOW"
+                    : highlightedNextMatch.status === "paused"
+                      ? "PAUSED"
+                      : "Next Match"}
+                  : {highlightedNextMatch.id} (
+                  {ROUND_NAMES[highlightedNextMatch.round]})
+                </span>
+                <span className="text-slate-700">
+                  vs{" "}
+                  <strong>
+                    {nextOpponent ? nextOpponent.name : "TBD"}
+                  </strong>
+                </span>
+                {(highlightedNextMatch.status === "in_progress" ||
+                  highlightedNextMatch.status === "paused") &&
+                  highlightedNextMatch.scoreA !== null &&
+                  highlightedNextMatch.scoreB !== null && (
+                    <span className="rounded-md bg-white px-2 py-0.5 text-xs font-extrabold tabular-nums text-slate-950 ring-1 ring-stone-300">
+                      {highlightedNextMatch.scoreA} –{" "}
+                      {highlightedNextMatch.scoreB}
+                    </span>
+                  )}
+              </>
+            ) : routeInfo.isChampion ? (
+              <span className="font-extrabold text-emerald-900">
+                · Tournament Champion!
+              </span>
+            ) : (
+              <span className="font-semibold text-slate-700">
+                · Eliminated from the tournament
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {highlightedNextMatch && (
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-extrabold ${
+                  nextPitchName
+                    ? "bg-sky-700 text-white"
+                    : "bg-stone-200 text-slate-700"
+                }`}
+              >
+                <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+                {nextPitchName ?? "Pitch TBD"}
+              </span>
+            )}
+            {!routeInfo.isEliminated && routeInfo.projectedMatchIds.length > 0 && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-700/30 bg-white px-2.5 py-0.5 font-semibold text-emerald-950">
+                <span
+                  className="inline-block w-4 border-t-2 border-dashed border-emerald-600"
+                  aria-hidden="true"
+                />
+                Projected route to Final ({routeInfo.projectedMatchIds.length}{" "}
+                {routeInfo.projectedMatchIds.length === 1 ? "round" : "rounds"}{" "}
+                ahead)
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Scrollable & Pannable 64-Team Knockout Canvas */}
       <div
         ref={scrollContainerRef}
@@ -404,7 +561,7 @@ export function PublicBracketView({
         onMouseUp={stopDragging}
         onMouseLeave={stopDragging}
         data-testid="bracket-canvas"
-        className="h-[calc(100vh-195px)] min-h-[480px] w-full cursor-grab overflow-auto rounded-2xl border border-stone-300 bg-stone-100/70 shadow-inner active:cursor-grabbing"
+        className="h-[calc(100vh-215px)] min-h-[480px] w-full cursor-grab overflow-auto rounded-2xl border border-stone-300 bg-stone-100/70 shadow-inner active:cursor-grabbing"
       >
         <div
           style={{
@@ -458,10 +615,20 @@ export function PublicBracketView({
                   fill="none"
                   stroke="#a8a29e"
                   strokeWidth={1.5}
-                  opacity={highlightedTeamId ? 0.35 : 0.85}
+                  opacity={highlightedTeamId ? 0.3 : 0.85}
                 />
               ))}
-              {connectors.highlightPaths.map((line) => (
+              {connectors.projectedPaths.map((line) => (
+                <path
+                  key={line.id}
+                  d={line.d}
+                  fill="none"
+                  stroke="#10b981"
+                  strokeWidth={2.5}
+                  strokeDasharray="6 4"
+                />
+              ))}
+              {connectors.playedPaths.map((line) => (
                 <path
                   key={line.id}
                   d={line.d}
@@ -475,16 +642,39 @@ export function PublicBracketView({
             {/* Match Nodes Layer */}
             {snapshot.matches.map((match) => {
               const { x, topY } = getMatchCoords(match.round, match.position);
-              const isHighlighted =
+              const isPlayedNode =
+                highlightedTeamId !== null && playedMatchIdSet.has(match.id);
+              const isProjectedNode =
                 highlightedTeamId !== null &&
-                highlightedPathMatchIds.has(match.id);
-              const isDimmed = highlightedTeamId !== null && !isHighlighted;
+                !isPlayedNode &&
+                projectedMatchIdSet.has(match.id);
+              const isDimmed =
+                highlightedTeamId !== null && !isPlayedNode && !isProjectedNode;
               const isUpdated = recentlyUpdatedMatchIds.has(match.id);
+              const pitchName = match.pitchId
+                ? (pitchNameById.get(match.pitchId) ?? null)
+                : null;
+
+              const routeState = isPlayedNode
+                ? "played"
+                : isProjectedNode
+                  ? "projected"
+                  : "none";
+
+              const statusLabel =
+                match.status === "in_progress"
+                  ? "● LIVE"
+                  : match.status === "paused"
+                    ? "⏸ PAUSED"
+                    : match.status === "completed"
+                      ? "FINAL"
+                      : match.status.toUpperCase();
 
               return (
                 <div
                   key={match.id}
                   data-testid={`bracket-node-${match.id}`}
+                  data-route-state={routeState}
                   style={{
                     position: "absolute",
                     left: `${x}px`,
@@ -495,16 +685,41 @@ export function PublicBracketView({
                   className={`overflow-hidden rounded-lg border bg-white shadow-2xs transition ${
                     isUpdated
                       ? "hvb-match-updated border-emerald-600"
-                      : isHighlighted
+                      : isPlayedNode
                         ? "border-emerald-800 ring-2 ring-emerald-700"
-                        : "border-stone-300"
-                  } ${isDimmed ? "opacity-45" : "opacity-100"}`}
+                        : isProjectedNode
+                          ? "border-dashed border-emerald-600 ring-2 ring-emerald-400/75"
+                          : match.status === "in_progress"
+                            ? "border-rose-500 ring-1 ring-rose-300"
+                            : "border-stone-300"
+                  } ${isDimmed ? "opacity-40" : "opacity-100"}`}
                 >
-                  <div className="flex h-[22px] items-center justify-between border-b border-stone-200 bg-stone-100 px-2 text-[10px] font-bold text-slate-600">
-                    <span className="tabular-nums">
-                      #{match.matchNumber} · {match.id}
+                  <div className="flex h-[24px] items-center justify-between gap-1 border-b border-stone-200 bg-stone-100 px-2 text-[10px] font-bold text-slate-700">
+                    <span className="truncate tabular-nums">
+                      {match.id}
+                      {match.status !== "bye" && (
+                        <span
+                          className={`ml-1 rounded px-1 py-0.25 ${
+                            pitchName
+                              ? "bg-sky-100 text-sky-950"
+                              : "text-slate-500"
+                          }`}
+                        >
+                          {pitchName ?? "Pitch TBD"}
+                        </span>
+                      )}
                     </span>
-                    <span className="uppercase">{match.status}</span>
+                    <span
+                      className={`shrink-0 uppercase ${
+                        match.status === "in_progress"
+                          ? "font-extrabold text-rose-700"
+                          : match.status === "paused"
+                            ? "font-extrabold text-amber-800"
+                            : ""
+                      }`}
+                    >
+                      {statusLabel}
+                    </span>
                   </div>
                   {renderTeamRow(match, match.teamAId, match.scoreA, false)}
                   {renderTeamRow(match, match.teamBId, match.scoreB, true)}
