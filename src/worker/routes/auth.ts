@@ -26,8 +26,8 @@ import {
   checkLoginRateLimit,
   clearLoginRateLimit,
   deleteSessionById,
-  findUserByEmail,
   findUserById,
+  findUserByIdentifier,
   recordFailedLoginAttempt,
   toAuthUser,
 } from "../db/users";
@@ -76,9 +76,9 @@ authRoutes.post("/login", async (c) => {
     );
   }
 
-  const { email, password } = parsed.data;
+  const { identifier, password } = parsed.data;
   const nowMs = Date.now();
-  const rateKey = `${getClientIp(c)}::${email}`;
+  const rateKey = `${getClientIp(c)}::${identifier}`;
 
   const rateLimit = await checkLoginRateLimit(c.env.DB, rateKey, nowMs);
   if (!rateLimit.allowed) {
@@ -93,11 +93,14 @@ authRoutes.post("/login", async (c) => {
     );
   }
 
-  const user = await findUserByEmail(c.env.DB, email);
+  const user = await findUserByIdentifier(c.env.DB, identifier);
   if (!user) {
     await recordFailedLoginAttempt(c.env.DB, rateKey, nowMs);
     return c.json(
-      { error: "Invalid email or password", code: "INVALID_CREDENTIALS" },
+      {
+        error: "Invalid email/username or password",
+        code: "INVALID_CREDENTIALS",
+      },
       401,
     );
   }
@@ -110,7 +113,10 @@ authRoutes.post("/login", async (c) => {
   if (!passwordValid) {
     await recordFailedLoginAttempt(c.env.DB, rateKey, nowMs);
     return c.json(
-      { error: "Invalid email or password", code: "INVALID_CREDENTIALS" },
+      {
+        error: "Invalid email/username or password",
+        code: "INVALID_CREDENTIALS",
+      },
       401,
     );
   }

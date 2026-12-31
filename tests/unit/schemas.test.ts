@@ -7,6 +7,7 @@ import {
   changePasswordRequestSchema,
   createPitchRequestSchema,
   createTeamRequestSchema,
+  createUserRequestSchema,
   endMatchRequestSchema,
   liveScoreRequestSchema,
   loginRequestSchema,
@@ -242,6 +243,27 @@ describe("Shared Zod validation schemas", () => {
     expect(usernameSchema.parse("  Ref_Bob.01 ")).toBe("ref_bob.01");
     expect(usernameSchema.safeParse("ab").success).toBe(false);
     expect(usernameSchema.safeParse("bad user!").success).toBe(false);
+
+    // createUserRequestSchema requires valid username
+    expect(
+      createUserRequestSchema.safeParse({
+        email: "ref@holtboules.org",
+        displayName: "Ref Bob",
+        role: "score_admin",
+        temporaryPassword: "Password123!",
+      }).success,
+    ).toBe(false);
+    const parsedCreateUser = createUserRequestSchema.safeParse({
+      email: "ref@holtboules.org",
+      username: "  Ref_Bob ",
+      displayName: "Ref Bob",
+      role: "score_admin",
+      temporaryPassword: "Password123!",
+    });
+    expect(parsedCreateUser.success).toBe(true);
+    if (parsedCreateUser.success) {
+      expect(parsedCreateUser.data.username).toBe("ref_bob");
+    }
 
     // Login by username via `identifier`
     const userLogin = loginRequestSchema.safeParse({

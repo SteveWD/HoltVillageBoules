@@ -158,11 +158,11 @@ export type LiveWsMessage =
 export interface AuthUser {
   id: string;
   email: string;
-  username?: string;
+  username: string;
   displayName: string;
   role: UserRole;
   mustChangePassword: boolean;
-  assignedPitch?: PublicPitch | null;
+  assignedPitch: PublicPitch | null;
 }
 
 export interface AdminUser extends AuthUser {

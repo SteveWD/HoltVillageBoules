@@ -12,6 +12,7 @@ export interface SeedSqlOptions {
   tournamentName: string;
   adminId: string;
   adminEmail: string;
+  adminUsername?: string;
   adminDisplayName: string;
   passwordHash: string;
   nowIso?: string;
@@ -21,9 +22,29 @@ const DEFAULT_TOURNAMENT_ID = "holt-2026";
 const DEFAULT_TOURNAMENT_NAME = "Holt Village Boules Tournament 2026";
 const DEFAULT_DB_NAME = "holt-village-boules-db";
 const DEFAULT_OUT_PATH = ".wrangler/seed-admin.sql";
+const USERNAME_PATTERN = /^[a-z0-9._-]{3,32}$/;
 
 export function escapeSqlString(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
+}
+
+export function deriveUsernameFromEmail(email: string): string {
+  const normalized = email.trim().toLowerCase();
+  const atIndex = normalized.indexOf("@");
+  const localPart = atIndex > 0 ? normalized.slice(0, atIndex) : normalized;
+  let candidate = localPart
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (candidate.length < 3) {
+    candidate = candidate.length > 0 ? `${candidate}-admin` : "super-admin";
+  }
+  if (candidate.length > 32) {
+    candidate = candidate.slice(0, 32).replace(/-+$/, "");
+    if (candidate.length < 3) {
+      candidate = "super-admin";
+    }
+  }
+  return candidate;
 }
 
 /**
@@ -61,9 +82,21 @@ export function generateSeedSql(options: SeedSqlOptions): string {
     );
   }
 
+  const normalizedEmail = options.adminEmail.trim().toLowerCase();
+  const normalizedUsername = (
+    options.adminUsername ?? deriveUsernameFromEmail(normalizedEmail)
+  )
+    .trim()
+    .toLowerCase();
+  if (!USERNAME_PATTERN.test(normalizedUsername)) {
+    throw new Error(
+      `Invalid adminUsername "${normalizedUsername}": must be 3-32 characters matching [a-z0-9._-]`,
+    );
+  }
+
   lines.push("");
   lines.push(
-    `INSERT OR IGNORE INTO users (id, email, display_name, role, password_hash, is_active, must_change_password, created_at, updated_at) VALUES (${escapeSqlString(options.adminId)}, ${escapeSqlString(options.adminEmail.trim().toLowerCase())}, ${escapeSqlString(options.adminDisplayName.trim())}, 'super_admin', ${escapeSqlString(options.passwordHash)}, 1, 0, ${escapeSqlString(nowIso)}, ${escapeSqlString(nowIso)});`,
+    `INSERT OR IGNORE INTO users (id, email, username, display_name, role, password_hash, is_active, must_change_password, created_at, updated_at) VALUES (${escapeSqlString(options.adminId)}, ${escapeSqlString(normalizedEmail)}, ${escapeSqlString(normalizedUsername)}, ${escapeSqlString(options.adminDisplayName.trim())}, 'super_admin', ${escapeSqlString(options.passwordHash)}, 1, 0, ${escapeSqlString(nowIso)}, ${escapeSqlString(nowIso)});`,
   );
   lines.push("");
 
@@ -104,6 +137,7 @@ function readPepperFromDevVars(cwd: string): string | null {
 
 interface ParsedArgs {
   email?: string;
+  username?: string;
   name?: string;
   password?: string;
   pepper?: string;
@@ -119,6 +153,7 @@ interface ParsedArgs {
 function parseCliArgs(argv: string[]): ParsedArgs {
   const result: ParsedArgs = {
     email: process.env.SEED_ADMIN_EMAIL,
+    username: process.env.SEED_ADMIN_USERNAME,
     name: process.env.SEED_ADMIN_NAME,
     password: process.env.SEED_ADMIN_PASSWORD,
     pepper: process.env.PASSWORD_PEPPER,
@@ -149,6 +184,9 @@ function parseCliArgs(argv: string[]): ParsedArgs {
         break;
       case "--email":
         result.email = next();
+        break;
+      case "--username":
+        result.username = next();
         break;
       case "--name":
         result.name = next();
@@ -194,6 +232,7 @@ flags, environment variables, or interactive prompts.
 
 Options:
   --email <email>             Super Admin email (or SEED_ADMIN_EMAIL)
+  --username <username>       Super Admin username (or SEED_ADMIN_USERNAME; defaults from email)
   --name <name>               Super Admin display name (or SEED_ADMIN_NAME)
   --password <password>       Super Admin password, >=10 chars (or SEED_ADMIN_PASSWORD)
   --pepper <secret>           PASSWORD_PEPPER secret (or PASSWORD_PEPPER env / .dev.vars)
@@ -236,6 +275,21 @@ async function runCli(): Promise<void> {
       throw new Error("A valid email address is required.");
     }
 
+    const defaultUsername = deriveUsernameFromEmail(email);
+    const username = (
+      args.username ??
+      ((
+        await rl.question(`Super Admin username [${defaultUsername}]: `)
+      ).trim() || defaultUsername)
+    )
+      .trim()
+      .toLowerCase();
+    if (!USERNAME_PATTERN.test(username)) {
+      throw new Error(
+        "Username must be 3-32 characters using only letters, numbers, dots, underscores, or hyphens.",
+      );
+    }
+
     const displayName = (
       args.name ??
       ((await rl.question("Super Admin display name [Super Admin]: ")).trim() ||
@@ -270,6 +324,7 @@ async function runCli(): Promise<void> {
       tournamentName: args.tournamentName,
       adminId: crypto.randomUUID(),
       adminEmail: email,
+      adminUsername: username,
       adminDisplayName: displayName,
       passwordHash,
     });

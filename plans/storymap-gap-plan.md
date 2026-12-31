@@ -232,12 +232,12 @@ Execute these phases in order. Do not advance to the next phase until all accept
 - [x] **Done when:** `npm run db:migrate:local`, `tsc --noEmit`, and `vitest run --project unit` all pass with 100% coverage of the new lifecycle & pitch rules.
 
 ### Phase B — Username/Email Auth, Referee Assignment Cleanup & Bootstrap Script
-- [ ] Update `src/worker/db/users.ts`: add `username` column to all queries, add `findUserByIdentifier(db, identifier)` (matches email OR username case-insensitively), add `findUserByUsername`, attach `assignedPitch` (via `LEFT JOIN pitches`) to `findActiveSessionByTokenHash` and `toAuthUser`, and add `buildClearRefereePitchesStatement(db, userId)`.
-- [ ] Update `src/worker/routes/auth.ts`: support `identifier` (email or username) on `POST /api/auth/login`, return `username` & `assignedPitch` on `/login` and `/me`.
-- [ ] Update `src/worker/routes/admin.ts`: accept & enforce unique `username` on `POST /api/admin/users` and `PATCH /api/admin/users/:id`; when disabling a user or changing their role away from `score_admin`, automatically unassign their pitch in the same `DB.batch()`.
-- [ ] Update `scripts/seed-admin.ts` and `scripts/e2e-server.ts` to include required `username` (defaulting cleanly from email or `--username` flag) when seeding the initial Super Admin.
-- [ ] Update `tests/integration/auth-rbac.test.ts` and `tests/unit/crypto.test.ts` to verify login by username AND email, duplicate username `409`, and auto-unassigning a pitch when a Referee is disabled.
-- [ ] **Done when:** All unit and `auth-rbac` integration tests pass.
+- [x] Update `src/worker/db/users.ts`: add `username` column to all queries, add `findUserByIdentifier(db, identifier)` (matches email OR username case-insensitively), add `findUserByUsername`, attach `assignedPitch` (via `LEFT JOIN pitches`) to `findActiveSessionByTokenHash` and `toAuthUser`, and add `buildClearRefereePitchesStatement(db, userId)`.
+- [x] Update `src/worker/routes/auth.ts`: support `identifier` (email or username) on `POST /api/auth/login`, return `username` & `assignedPitch` on `/login` and `/me`.
+- [x] Update `src/worker/routes/admin.ts`: accept & enforce unique `username` on `POST /api/admin/users` and `PATCH /api/admin/users/:id`; when disabling a user or changing their role away from `score_admin`, automatically unassign their pitch in the same `DB.batch()`.
+- [x] Update `scripts/seed-admin.ts` and `scripts/e2e-server.ts` to include required `username` (defaulting cleanly from email or `--username` flag) when seeding the initial Super Admin.
+- [x] Update `tests/integration/auth-rbac.test.ts` and `tests/unit/crypto.test.ts` to verify login by username AND email, duplicate username `409`, and auto-unassigning a pitch when a Referee is disabled.
+- [x] **Done when:** All unit and `auth-rbac` integration tests pass.
 
 ### Phase C — Pitches API, Match Lifecycle APIs, Public Snapshot & Sheets Mirror
 - [ ] Resolve Phase A shared-module review follow-ups before wiring Pitch/Lifecycle APIs:

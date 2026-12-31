@@ -304,7 +304,7 @@ export const undoScoreRequestSchema = z.object({
 
 export const createUserRequestSchema = z.object({
   email: emailSchema,
-  username: usernameSchema.optional(),
+  username: usernameSchema,
   displayName: z
     .string()
     .trim()

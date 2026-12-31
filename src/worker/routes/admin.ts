@@ -32,11 +32,13 @@ import {
   queryAuditLogs,
 } from "../db/tournament";
 import {
+  buildClearRefereePitchesStatement,
   buildCreateUserStatement,
   buildDeleteUserSessionsStatement,
   countActiveSuperAdmins,
   findUserByEmail,
   findUserById,
+  findUserByUsername,
   listUsers,
   toAdminUser,
 } from "../db/users";
@@ -102,15 +104,32 @@ adminRoutes.post(
       );
     }
 
-    const { email, displayName, role, temporaryPassword, mustChangePassword } =
-      parsed.data;
+    const {
+      email,
+      username,
+      displayName,
+      role,
+      temporaryPassword,
+      mustChangePassword,
+    } = parsed.data;
 
-    const existing = await findUserByEmail(c.env.DB, email);
-    if (existing) {
+    const existingEmail = await findUserByEmail(c.env.DB, email);
+    if (existingEmail) {
       return c.json(
         {
           error: "An account with that email already exists",
           code: "DUPLICATE_EMAIL",
+        },
+        409,
+      );
+    }
+
+    const existingUsername = await findUserByUsername(c.env.DB, username);
+    if (existingUsername) {
+      return c.json(
+        {
+          error: "An account with that username already exists",
+          code: "DUPLICATE_USERNAME",
         },
         409,
       );
@@ -123,10 +142,12 @@ adminRoutes.post(
     const createdUser: AdminUser = {
       id: userId,
       email,
+      username,
       displayName,
       role,
       isActive: true,
       mustChangePassword,
+      assignedPitch: null,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -136,6 +157,7 @@ adminRoutes.post(
         buildCreateUserStatement(c.env.DB, {
           id: userId,
           email,
+          username,
           displayName,
           role,
           passwordHash,
@@ -152,6 +174,7 @@ adminRoutes.post(
           after: {
             id: createdUser.id,
             email: createdUser.email,
+            username: createdUser.username,
             displayName: createdUser.displayName,
             role: createdUser.role,
             isActive: createdUser.isActive,
@@ -161,8 +184,17 @@ adminRoutes.post(
         }),
       ]);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (message.toLowerCase().includes("unique")) {
+      const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
+      if (message.includes("unique")) {
+        if (message.includes("username")) {
+          return c.json(
+            {
+              error: "An account with that username already exists",
+              code: "DUPLICATE_USERNAME",
+            },
+            409,
+          );
+        }
         return c.json(
           {
             error: "An account with that email already exists",
@@ -276,6 +308,28 @@ adminRoutes.patch(
       }
     }
 
+    const beforeSnapshot = toAdminUser(target);
+    const nextUsername = updates.username ?? beforeSnapshot.username;
+
+    if (
+      updates.username !== undefined &&
+      updates.username !== beforeSnapshot.username.toLowerCase()
+    ) {
+      const existingUsername = await findUserByUsername(
+        c.env.DB,
+        updates.username,
+      );
+      if (existingUsername && existingUsername.id !== target.id) {
+        return c.json(
+          {
+            error: "An account with that username already exists",
+            code: "DUPLICATE_USERNAME",
+          },
+          409,
+        );
+      }
+    }
+
     const nextDisplayName = updates.displayName ?? target.display_name;
     const nowIso = new Date().toISOString();
 
@@ -288,14 +342,23 @@ adminRoutes.patch(
       action = "USER_PASSWORD_RESET";
     }
 
-    const beforeSnapshot = toAdminUser(target);
+    const shouldClearRefereePitch = !nextIsActive || nextRole !== "score_admin";
+    const clearedPitch =
+      shouldClearRefereePitch && beforeSnapshot.assignedPitch
+        ? beforeSnapshot.assignedPitch
+        : null;
+
     const updatedUser: AdminUser = {
       id: target.id,
       email: target.email,
+      username: nextUsername,
       displayName: nextDisplayName,
       role: nextRole,
       isActive: nextIsActive,
       mustChangePassword: nextMustChangePassword,
+      assignedPitch: shouldClearRefereePitch
+        ? null
+        : beforeSnapshot.assignedPitch,
       createdAt: target.created_at,
       updatedAt: nowIso,
     };
@@ -303,7 +366,8 @@ adminRoutes.patch(
     const statements: D1PreparedStatement[] = [
       c.env.DB.prepare(
         `UPDATE users
-         SET display_name = ?,
+         SET username = ?,
+             display_name = ?,
              role = ?,
              is_active = ?,
              password_hash = ?,
@@ -311,6 +375,7 @@ adminRoutes.patch(
              updated_at = ?
          WHERE id = ?`,
       ).bind(
+        nextUsername,
         nextDisplayName,
         nextRole,
         nextIsActive ? 1 : 0,
@@ -320,6 +385,37 @@ adminRoutes.patch(
         target.id,
       ),
     ];
+
+    if (shouldClearRefereePitch) {
+      statements.push(
+        buildClearRefereePitchesStatement(c.env.DB, target.id, nowIso),
+      );
+      if (clearedPitch) {
+        statements.push(
+          buildAuditLogStatement(c.env.DB, {
+            tournamentId: target.pitch_tournament_id ?? null,
+            userId: auth.user.id,
+            userEmail: auth.user.email,
+            userRole: auth.user.role,
+            action: "PITCH_REFEREE_CLEAR",
+            entityType: "pitch",
+            entityId: clearedPitch.id,
+            before: {
+              pitchId: clearedPitch.id,
+              pitchName: clearedPitch.name,
+              refereeUserId: target.id,
+            },
+            after: {
+              pitchId: clearedPitch.id,
+              pitchName: clearedPitch.name,
+              refereeUserId: null,
+              reason: !nextIsActive ? "user_disabled" : "role_changed",
+            },
+            createdAt: nowIso,
+          }),
+        );
+      }
+    }
 
     const shouldRevokeSessions =
       !nextIsActive ||
@@ -339,23 +435,43 @@ adminRoutes.patch(
         entityType: "user",
         entityId: target.id,
         before: {
+          username: beforeSnapshot.username,
           displayName: beforeSnapshot.displayName,
           role: beforeSnapshot.role,
           isActive: beforeSnapshot.isActive,
           mustChangePassword: beforeSnapshot.mustChangePassword,
+          assignedPitch: beforeSnapshot.assignedPitch,
         },
         after: {
+          username: updatedUser.username,
           displayName: updatedUser.displayName,
           role: updatedUser.role,
           isActive: updatedUser.isActive,
           mustChangePassword: updatedUser.mustChangePassword,
+          assignedPitch: updatedUser.assignedPitch,
           passwordReset: updates.newPassword !== undefined,
         },
         createdAt: nowIso,
       }),
     );
 
-    await c.env.DB.batch(statements);
+    try {
+      await c.env.DB.batch(statements);
+    } catch (err) {
+      const message = (
+        err instanceof Error ? err.message : String(err)
+      ).toLowerCase();
+      if (message.includes("unique") && message.includes("username")) {
+        return c.json(
+          {
+            error: "An account with that username already exists",
+            code: "DUPLICATE_USERNAME",
+          },
+          409,
+        );
+      }
+      throw err;
+    }
 
     return c.json({ user: updatedUser }, 200);
   },

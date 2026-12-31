@@ -11,6 +11,7 @@ export const SEED_USERS = {
   superAdmin: {
     id: "10000000-0000-4000-8000-000000000001",
     email: "super@holtboules.test",
+    username: "super-admin",
     password: "SuperSecretPass123!",
     displayName: "Super Admin",
     role: "super_admin" as UserRole,
@@ -18,6 +19,7 @@ export const SEED_USERS = {
   teamAdmin: {
     id: "10000000-0000-4000-8000-000000000002",
     email: "team@holtboules.test",
+    username: "team-admin",
     password: "TeamSecretPass123!",
     displayName: "Team Admin",
     role: "team_admin" as UserRole,
@@ -25,6 +27,7 @@ export const SEED_USERS = {
   scoreAdmin: {
     id: "10000000-0000-4000-8000-000000000003",
     email: "score@holtboules.test",
+    username: "score-admin",
     password: "ScoreSecretPass123!",
     displayName: "Score Admin",
     role: "score_admin" as UserRole,
@@ -53,6 +56,7 @@ export async function seedTestDatabase(): Promise<void> {
     tournamentName: "Holt Village Boules Tournament 2026",
     adminId: SEED_USERS.superAdmin.id,
     adminEmail: SEED_USERS.superAdmin.email,
+    adminUsername: SEED_USERS.superAdmin.username,
     adminDisplayName: SEED_USERS.superAdmin.displayName,
     passwordHash: superHash,
   });
@@ -72,22 +76,24 @@ export async function seedTestDatabase(): Promise<void> {
   await testEnv.DB.batch([
     ...statements.map((sql) => testEnv.DB.prepare(sql)),
     testEnv.DB.prepare(
-      `INSERT OR IGNORE INTO users (id, email, display_name, role, password_hash, is_active, must_change_password, created_at, updated_at)
-       VALUES (?, ?, ?, 'team_admin', ?, 1, 0, ?, ?)`,
+      `INSERT OR IGNORE INTO users (id, email, username, display_name, role, password_hash, is_active, must_change_password, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'team_admin', ?, 1, 0, ?, ?)`,
     ).bind(
       SEED_USERS.teamAdmin.id,
       SEED_USERS.teamAdmin.email,
+      SEED_USERS.teamAdmin.username,
       SEED_USERS.teamAdmin.displayName,
       teamHash,
       nowIso,
       nowIso,
     ),
     testEnv.DB.prepare(
-      `INSERT OR IGNORE INTO users (id, email, display_name, role, password_hash, is_active, must_change_password, created_at, updated_at)
-       VALUES (?, ?, ?, 'score_admin', ?, 1, 0, ?, ?)`,
+      `INSERT OR IGNORE INTO users (id, email, username, display_name, role, password_hash, is_active, must_change_password, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'score_admin', ?, 1, 0, ?, ?)`,
     ).bind(
       SEED_USERS.scoreAdmin.id,
       SEED_USERS.scoreAdmin.email,
+      SEED_USERS.scoreAdmin.username,
       SEED_USERS.scoreAdmin.displayName,
       scoreHash,
       nowIso,

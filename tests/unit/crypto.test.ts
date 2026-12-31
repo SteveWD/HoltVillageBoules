@@ -8,7 +8,10 @@ import {
   hashSessionToken,
   verifyPassword,
 } from "../../src/worker/auth/crypto";
-import { generateSeedSql } from "../../scripts/seed-admin";
+import {
+  deriveUsernameFromEmail,
+  generateSeedSql,
+} from "../../scripts/seed-admin";
 
 const TEST_PEPPER = "unit-test-pepper-secret-value";
 
@@ -120,7 +123,20 @@ describe("Web Crypto password hashing & session tokens", () => {
 });
 
 describe("Bootstrap seed SQL generator (scripts/seed-admin.ts)", () => {
-  it("generates tournament, 63 parent-first match inserts, and escaped super_admin insert", async () => {
+  it("derives valid lowercase usernames from emails across edge cases", () => {
+    expect(deriveUsernameFromEmail("Super@HoltBoules.org")).toBe("super");
+    expect(deriveUsernameFromEmail("alice+admin@holtboules.org")).toBe(
+      "alice-admin",
+    );
+    expect(deriveUsernameFromEmail("ab@holtboules.org")).toBe("ab-admin");
+    expect(
+      deriveUsernameFromEmail(
+        "very.long.local.part.exceeding.thirty.two.chars@holtboules.org",
+      ).length,
+    ).toBeLessThanOrEqual(32);
+  });
+
+  it("generates tournament, 63 parent-first match inserts, and escaped super_admin insert with username", async () => {
     const passwordHash = await hashPassword("BootstrapPass123!", TEST_PEPPER);
     const sql = generateSeedSql({
       tournamentId: "holt-2026",
@@ -135,6 +151,34 @@ describe("Bootstrap seed SQL generator (scripts/seed-admin.ts)", () => {
     expect(sql).toContain("'Holt''s Village Boules 2026'");
     expect(sql).toContain("'Pat O''Brien'");
     expect(sql).toContain("'super@holtboules.org'");
+    expect(sql).toContain("'super'");
+    expect(sql).toContain(
+      "INSERT OR IGNORE INTO users (id, email, username, display_name",
+    );
+
+    const customUsernameSql = generateSeedSql({
+      tournamentId: "holt-2026",
+      tournamentName: "Holt Village Boules 2026",
+      adminId: "00000000-0000-4000-8000-000000000001",
+      adminEmail: "Super@HoltBoules.org",
+      adminUsername: "Holt_Boss.1",
+      adminDisplayName: "Pat O'Brien",
+      passwordHash,
+      nowIso: "2026-07-01T08:00:00.000Z",
+    });
+    expect(customUsernameSql).toContain("'holt_boss.1'");
+
+    expect(() =>
+      generateSeedSql({
+        tournamentId: "holt-2026",
+        tournamentName: "Holt Village Boules 2026",
+        adminId: "00000000-0000-4000-8000-000000000001",
+        adminEmail: "Super@HoltBoules.org",
+        adminUsername: "bad user!",
+        adminDisplayName: "Pat O'Brien",
+        passwordHash,
+      }),
+    ).toThrow(/Invalid adminUsername/);
 
     const matchInsertLines = sql
       .split("\n")

@@ -1,8 +1,14 @@
-import type { AdminUser, AuthUser, UserRole } from "../../shared/types";
+import type {
+  AdminUser,
+  AuthUser,
+  PublicPitch,
+  UserRole,
+} from "../../shared/types";
 
 export interface UserRow {
   id: string;
   email: string;
+  username: string | null;
   display_name: string;
   role: UserRole;
   password_hash: string;
@@ -10,6 +16,9 @@ export interface UserRow {
   must_change_password: number;
   created_at: string;
   updated_at: string;
+  pitch_id?: string | null;
+  pitch_name?: string | null;
+  pitch_tournament_id?: string | null;
 }
 
 export interface SessionWithUserRow {
@@ -18,10 +27,13 @@ export interface SessionWithUserRow {
   session_last_seen_at: string;
   user_id: string;
   user_email: string;
+  user_username: string | null;
   user_display_name: string;
   user_role: UserRole;
   user_is_active: number;
   user_must_change_password: number;
+  pitch_id: string | null;
+  pitch_name: string | null;
 }
 
 export interface ActiveSessionLookup {
@@ -40,14 +52,50 @@ export interface LoginRateLimitResult {
 export const LOGIN_MAX_FAILED_ATTEMPTS = 10;
 export const LOGIN_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 
+const USER_WITH_PITCH_SELECT = `SELECT
+  u.id,
+  u.email,
+  u.username,
+  u.display_name,
+  u.role,
+  u.password_hash,
+  u.is_active,
+  u.must_change_password,
+  u.created_at,
+  u.updated_at,
+  p.id AS pitch_id,
+  p.name AS pitch_name,
+  p.tournament_id AS pitch_tournament_id
+FROM users u
+LEFT JOIN pitches p
+  ON p.referee_user_id = u.id
+ AND p.tournament_id = (SELECT id FROM tournaments ORDER BY created_at DESC LIMIT 1)`;
+
+function extractAssignedPitch(
+  pitchId: string | null | undefined,
+  pitchName: string | null | undefined,
+): PublicPitch | null {
+  return pitchId && pitchName ? { id: pitchId, name: pitchName } : null;
+}
+
+function resolveUsername(username: string | null, email: string): string {
+  if (username && username.trim().length > 0) {
+    return username;
+  }
+  const atIndex = email.indexOf("@");
+  return atIndex > 0 ? email.slice(0, atIndex).toLowerCase() : email.toLowerCase();
+}
+
 export function toAdminUser(row: UserRow): AdminUser {
   return {
     id: row.id,
     email: row.email,
+    username: resolveUsername(row.username, row.email),
     displayName: row.display_name,
     role: row.role,
     isActive: row.is_active === 1,
     mustChangePassword: row.must_change_password === 1,
+    assignedPitch: extractAssignedPitch(row.pitch_id, row.pitch_name),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -57,9 +105,11 @@ export function toAuthUser(row: UserRow): AuthUser {
   return {
     id: row.id,
     email: row.email,
+    username: resolveUsername(row.username, row.email),
     displayName: row.display_name,
     role: row.role,
     mustChangePassword: row.must_change_password === 1,
+    assignedPitch: extractAssignedPitch(row.pitch_id, row.pitch_name),
   };
 }
 
@@ -69,12 +119,40 @@ export async function findUserByEmail(
 ): Promise<UserRow | null> {
   return db
     .prepare(
-      `SELECT id, email, display_name, role, password_hash, is_active, must_change_password, created_at, updated_at
-       FROM users
-       WHERE email = ? COLLATE NOCASE
+      `${USER_WITH_PITCH_SELECT}
+       WHERE u.email = ? COLLATE NOCASE
        LIMIT 1`,
     )
     .bind(email.trim().toLowerCase())
+    .first<UserRow>();
+}
+
+export async function findUserByUsername(
+  db: D1Database,
+  username: string,
+): Promise<UserRow | null> {
+  return db
+    .prepare(
+      `${USER_WITH_PITCH_SELECT}
+       WHERE u.username = ? COLLATE NOCASE
+       LIMIT 1`,
+    )
+    .bind(username.trim().toLowerCase())
+    .first<UserRow>();
+}
+
+export async function findUserByIdentifier(
+  db: D1Database,
+  identifier: string,
+): Promise<UserRow | null> {
+  const normalized = identifier.trim().toLowerCase();
+  return db
+    .prepare(
+      `${USER_WITH_PITCH_SELECT}
+       WHERE u.email = ? COLLATE NOCASE OR u.username = ? COLLATE NOCASE
+       LIMIT 1`,
+    )
+    .bind(normalized, normalized)
     .first<UserRow>();
 }
 
@@ -84,9 +162,8 @@ export async function findUserById(
 ): Promise<UserRow | null> {
   return db
     .prepare(
-      `SELECT id, email, display_name, role, password_hash, is_active, must_change_password, created_at, updated_at
-       FROM users
-       WHERE id = ?
+      `${USER_WITH_PITCH_SELECT}
+       WHERE u.id = ?
        LIMIT 1`,
     )
     .bind(id)
@@ -96,9 +173,8 @@ export async function findUserById(
 export async function listUsers(db: D1Database): Promise<AdminUser[]> {
   const result = await db
     .prepare(
-      `SELECT id, email, display_name, role, password_hash, is_active, must_change_password, created_at, updated_at
-       FROM users
-       ORDER BY created_at ASC, email ASC`,
+      `${USER_WITH_PITCH_SELECT}
+       ORDER BY u.created_at ASC, u.email ASC`,
     )
     .all<UserRow>();
   return (result.results ?? []).map(toAdminUser);
@@ -120,6 +196,7 @@ export function buildCreateUserStatement(
   params: {
     id: string;
     email: string;
+    username: string;
     displayName: string;
     role: UserRole;
     passwordHash: string;
@@ -130,12 +207,13 @@ export function buildCreateUserStatement(
   return db
     .prepare(
       `INSERT INTO users (
-        id, email, display_name, role, password_hash, is_active, must_change_password, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+        id, email, username, display_name, role, password_hash, is_active, must_change_password, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
     )
     .bind(
       params.id,
       params.email.trim().toLowerCase(),
+      params.username.trim().toLowerCase(),
       params.displayName.trim(),
       params.role,
       params.passwordHash,
@@ -143,6 +221,22 @@ export function buildCreateUserStatement(
       params.nowIso,
       params.nowIso,
     );
+}
+
+export function buildClearRefereePitchesStatement(
+  db: D1Database,
+  userId: string,
+  nowIso = new Date().toISOString(),
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `UPDATE pitches
+       SET referee_user_id = NULL,
+           version = version + 1,
+           updated_at = ?
+       WHERE referee_user_id = ?`,
+    )
+    .bind(nowIso, userId);
 }
 
 export function buildCreateSessionStatement(
@@ -183,12 +277,18 @@ export async function findActiveSessionByTokenHash(
          s.last_seen_at AS session_last_seen_at,
          u.id AS user_id,
          u.email AS user_email,
+         u.username AS user_username,
          u.display_name AS user_display_name,
          u.role AS user_role,
          u.is_active AS user_is_active,
-         u.must_change_password AS user_must_change_password
+         u.must_change_password AS user_must_change_password,
+         p.id AS pitch_id,
+         p.name AS pitch_name
        FROM sessions s
        INNER JOIN users u ON u.id = s.user_id
+       LEFT JOIN pitches p
+         ON p.referee_user_id = u.id
+        AND p.tournament_id = (SELECT id FROM tournaments ORDER BY created_at DESC LIMIT 1)
        WHERE s.token_hash = ?
        LIMIT 1`,
     )
@@ -215,9 +315,11 @@ export async function findActiveSessionByTokenHash(
     user: {
       id: row.user_id,
       email: row.user_email,
+      username: resolveUsername(row.user_username, row.user_email),
       displayName: row.user_display_name,
       role: row.user_role,
       mustChangePassword: row.user_must_change_password === 1,
+      assignedPitch: extractAssignedPitch(row.pitch_id, row.pitch_name),
     },
   };
 }

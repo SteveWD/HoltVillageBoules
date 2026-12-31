@@ -8,6 +8,7 @@ export const E2E_PORT = 4173;
 export const E2E_PERSIST_DIR = ".wrangler/e2e-state";
 export const E2E_PEPPER = "e2e-local-test-pepper-do-not-use-in-prod";
 export const E2E_SUPER_ADMIN_EMAIL = "super-e2e@holtboules.test";
+export const E2E_SUPER_ADMIN_USERNAME = "super-e2e";
 export const E2E_SUPER_ADMIN_PASSWORD = "SuperE2EPassword123!";
 const DB_NAME = "holt-village-boules-db";
 
@@ -52,6 +53,7 @@ async function main(): Promise<void> {
     tournamentName: "Holt Village Boules Tournament 2026",
     adminId: "10000000-0000-4000-8000-000000000099",
     adminEmail: E2E_SUPER_ADMIN_EMAIL,
+    adminUsername: E2E_SUPER_ADMIN_USERNAME,
     adminDisplayName: "E2E Super Admin",
     passwordHash,
   });

@@ -9,6 +9,7 @@ const BASE_URL = "https://example.com";
 const TEST_PEPPER = "vitest-test-only-pepper-never-use-in-production";
 
 const SUPER_ADMIN_EMAIL = "super@holtboules.test";
+const SUPER_ADMIN_USERNAME = "super-boss";
 const SUPER_ADMIN_PASS = "SuperSecretPass123!";
 
 function extractSessionCookie(response: Response): string {
@@ -71,13 +72,16 @@ async function apiRequest(
 }
 
 async function loginAs(
-  email: string,
+  identifier: string,
   password: string,
   extraHeaders?: Record<string, string>,
+  useLegacyEmailKey = false,
 ): Promise<{ response: Response; cookie: string; user: AuthUser }> {
   const response = await apiRequest("/api/auth/login", {
     method: "POST",
-    body: { email, password },
+    body: useLegacyEmailKey
+      ? { email: identifier, password }
+      : { identifier, password },
     headers: extraHeaders,
   });
   expect(response.status).toBe(200);
@@ -97,6 +101,7 @@ describe("Phase 3: Auth, Sessions, RBAC, CSRF, Rate Limiting & Seed SQL", () => 
       tournamentName: "Holt Village Boules Tournament 2026",
       adminId: "10000000-0000-4000-8000-000000000001",
       adminEmail: SUPER_ADMIN_EMAIL,
+      adminUsername: SUPER_ADMIN_USERNAME,
       adminDisplayName: "Primary Super Admin",
       passwordHash,
     });
@@ -126,16 +131,41 @@ describe("Phase 3: Auth, Sessions, RBAC, CSRF, Rate Limiting & Seed SQL", () => 
       "SELECT COUNT(*) AS count FROM matches WHERE tournament_id = 'holt-2026'",
     ).first<{ count: number }>();
     expect(matchCount?.count).toBe(63);
+
+    // Verify migration 0003 preserved self-referencing next_match_id linkage R1 -> R6
+    const r1Match = await env.DB.prepare(
+      "SELECT id, next_match_id, next_match_slot FROM matches WHERE id = 'R1-M01'",
+    ).first<{
+      id: string;
+      next_match_id: string | null;
+      next_match_slot: string | null;
+    }>();
+    expect(r1Match).toEqual({
+      id: "R1-M01",
+      next_match_id: "R2-M01",
+      next_match_slot: "A",
+    });
+
+    const superUser = await env.DB.prepare(
+      "SELECT username FROM users WHERE email = ?",
+    )
+      .bind(SUPER_ADMIN_EMAIL)
+      .first<{ username: string }>();
+    expect(superUser?.username).toBe(SUPER_ADMIN_USERNAME);
   });
 
-  it("logs in, sets HttpOnly/Secure cookie, stores only SHA-256 token hash, serves /me, and logs out", async () => {
+  it("logs in via email OR username, sets HttpOnly/Secure cookie, stores only SHA-256 token hash, serves /me, and logs out", async () => {
     const { response, cookie, user } = await loginAs(
       SUPER_ADMIN_EMAIL,
       SUPER_ADMIN_PASS,
+      undefined,
+      true,
     );
 
     expect(user.email).toBe(SUPER_ADMIN_EMAIL);
+    expect(user.username).toBe(SUPER_ADMIN_USERNAME);
     expect(user.role).toBe("super_admin");
+    expect(user.assignedPitch).toBeNull();
 
     const setCookie = response.headers.get("Set-Cookie") ?? "";
     expect(setCookie).toContain("HttpOnly");
@@ -160,7 +190,7 @@ describe("Phase 3: Auth, Sessions, RBAC, CSRF, Rate Limiting & Seed SQL", () => 
       .first<{ id: string }>();
     expect(hashedRow).not.toBeNull();
 
-    // GET /api/auth/me returns AuthUser profile
+    // GET /api/auth/me returns AuthUser profile including username and assignedPitch
     const meRes = await apiRequest("/api/auth/me", { cookie });
     expect(meRes.status).toBe(200);
     expect(meRes.headers.get("Cache-Control")).toBe("no-store");
@@ -168,10 +198,20 @@ describe("Phase 3: Auth, Sessions, RBAC, CSRF, Rate Limiting & Seed SQL", () => 
     expect(meBody).toEqual({
       id: user.id,
       email: SUPER_ADMIN_EMAIL,
+      username: SUPER_ADMIN_USERNAME,
       displayName: "Primary Super Admin",
       role: "super_admin",
       mustChangePassword: false,
+      assignedPitch: null,
     });
+
+    // Login using case-insensitive username via `identifier`
+    const usernameLogin = await loginAs(
+      SUPER_ADMIN_USERNAME.toUpperCase(),
+      SUPER_ADMIN_PASS,
+    );
+    expect(usernameLogin.user.id).toBe(user.id);
+    expect(usernameLogin.user.username).toBe(SUPER_ADMIN_USERNAME);
 
     // POST /api/auth/logout with X-Requested-With: fetch (no JSON body) deletes session
     const logoutRes = await apiRequest("/api/auth/logout", {
@@ -226,12 +266,13 @@ describe("Phase 3: Auth, Sessions, RBAC, CSRF, Rate Limiting & Seed SQL", () => 
   it("allows Super Admin to create/list users and strictly isolates team_admin and score_admin with 403", async () => {
     const superSession = await loginAs(SUPER_ADMIN_EMAIL, SUPER_ADMIN_PASS);
 
-    // Create team_admin
+    // Create team_admin with required unique username
     const createTeamAdmin = await apiRequest("/api/admin/users", {
       method: "POST",
       cookie: superSession.cookie,
       body: {
         email: "teams@holtboules.test",
+        username: "Alice_Teams",
         displayName: "Alice Team Admin",
         role: "team_admin",
         temporaryPassword: "TeamAdminPass123!",
@@ -240,29 +281,53 @@ describe("Phase 3: Auth, Sessions, RBAC, CSRF, Rate Limiting & Seed SQL", () => 
     expect(createTeamAdmin.status).toBe(201);
     const teamAdminBody = (await createTeamAdmin.json()) as { user: AdminUser };
     expect(teamAdminBody.user.role).toBe("team_admin");
+    expect(teamAdminBody.user.username).toBe("alice_teams");
+    expect(teamAdminBody.user.assignedPitch).toBeNull();
     expect(teamAdminBody.user.mustChangePassword).toBe(true);
     expect("password_hash" in teamAdminBody.user).toBe(false);
     expect("passwordHash" in teamAdminBody.user).toBe(false);
 
-    // Duplicate email rejected with 409
+    // Duplicate email rejected with 409 DUPLICATE_EMAIL
     const dupRes = await apiRequest("/api/admin/users", {
       method: "POST",
       cookie: superSession.cookie,
       body: {
         email: "TEAMS@holtboules.test",
+        username: "unique_other",
         displayName: "Duplicate User",
         role: "team_admin",
         temporaryPassword: "TeamAdminPass123!",
       },
     });
     expect(dupRes.status).toBe(409);
+    expect(((await dupRes.json()) as { code: string }).code).toBe(
+      "DUPLICATE_EMAIL",
+    );
 
-    // Create score_admin
+    // Duplicate case-insensitive username rejected with 409 DUPLICATE_USERNAME
+    const dupUsernameRes = await apiRequest("/api/admin/users", {
+      method: "POST",
+      cookie: superSession.cookie,
+      body: {
+        email: "other@holtboules.test",
+        username: "ALICE_TEAMS",
+        displayName: "Duplicate Username",
+        role: "score_admin",
+        temporaryPassword: "TeamAdminPass123!",
+      },
+    });
+    expect(dupUsernameRes.status).toBe(409);
+    expect(((await dupUsernameRes.json()) as { code: string }).code).toBe(
+      "DUPLICATE_USERNAME",
+    );
+
+    // Create score_admin (Referee)
     const createScoreAdmin = await apiRequest("/api/admin/users", {
       method: "POST",
       cookie: superSession.cookie,
       body: {
         email: "scores@holtboules.test",
+        username: "ref.bob",
         displayName: "Bob Score Admin",
         role: "score_admin",
         temporaryPassword: "ScoreAdminPass123!",
@@ -272,15 +337,27 @@ describe("Phase 3: Auth, Sessions, RBAC, CSRF, Rate Limiting & Seed SQL", () => 
     const scoreAdminBody = (await createScoreAdmin.json()) as {
       user: AdminUser;
     };
+    expect(scoreAdminBody.user.username).toBe("ref.bob");
+
+    // PATCH username enforces uniqueness with 409 DUPLICATE_USERNAME
+    const dupPatchUsername = await apiRequest(
+      `/api/admin/users/${scoreAdminBody.user.id}`,
+      {
+        method: "PATCH",
+        cookie: superSession.cookie,
+        body: { username: "alice_teams" },
+      },
+    );
+    expect(dupPatchUsername.status).toBe(409);
+    expect(((await dupPatchUsername.json()) as { code: string }).code).toBe(
+      "DUPLICATE_USERNAME",
+    );
 
     // Unauthenticated gets 401 on /api/admin/users
     expect((await apiRequest("/api/admin/users")).status).toBe(401);
 
-    // team_admin gets 403 on all /api/admin/users endpoints
-    const teamSession = await loginAs(
-      "teams@holtboules.test",
-      "TeamAdminPass123!",
-    );
+    // team_admin gets 403 on all /api/admin/users endpoints (logged in by username)
+    const teamSession = await loginAs("alice_teams", "TeamAdminPass123!");
     expect(
       (await apiRequest("/api/admin/users", { cookie: teamSession.cookie }))
         .status,
@@ -292,6 +369,7 @@ describe("Phase 3: Auth, Sessions, RBAC, CSRF, Rate Limiting & Seed SQL", () => 
           cookie: teamSession.cookie,
           body: {
             email: "rogue@holtboules.test",
+            username: "rogue_admin",
             displayName: "Rogue",
             role: "super_admin",
             temporaryPassword: "RoguePassword123!",
@@ -522,5 +600,112 @@ describe("Phase 3: Auth, Sessions, RBAC, CSRF, Rate Limiting & Seed SQL", () => 
     // Verify KV was NEVER used for rate limiting (Free-Tier 1,000 writes/day guardrail)
     const kvKeys = await env.SNAPSHOT_KV.list();
     expect(kvKeys.keys).toHaveLength(0);
+  });
+
+  it("attaches assignedPitch to Referee login/me and auto-clears pitch when Referee is disabled or changes role", async () => {
+    const superSession = await loginAs(SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASS);
+
+    // Create a dedicated Referee user
+    const createRefRes = await apiRequest("/api/admin/users", {
+      method: "POST",
+      cookie: superSession.cookie,
+      body: {
+        email: "ref.pitch@holtboules.test",
+        username: "ref_pitch1",
+        displayName: "Referee Pitch 1",
+        role: "score_admin",
+        temporaryPassword: "RefPassword123!",
+      },
+    });
+    expect(createRefRes.status).toBe(201);
+    const refUser = ((await createRefRes.json()) as { user: AdminUser }).user;
+
+    // Seed a pitch assigned to this Referee directly in D1 (Pitches API arrives in Phase C)
+    const pitchId = "20000000-0000-4000-8000-000000000001";
+    const nowIso = new Date().toISOString();
+    await env.DB.prepare(
+      `INSERT INTO pitches (id, tournament_id, name, referee_user_id, version, created_at, updated_at)
+       VALUES (?, 'holt-2026', 'Pitch 1', ?, 1, ?, ?)`,
+    )
+      .bind(pitchId, refUser.id, nowIso, nowIso)
+      .run();
+
+    // Referee logs in via username and sees assignedPitch on /login and /me
+    const refLogin = await loginAs("ref_pitch1", "RefPassword123!");
+    expect(refLogin.user.username).toBe("ref_pitch1");
+    expect(refLogin.user.assignedPitch).toEqual({
+      id: pitchId,
+      name: "Pitch 1",
+    });
+
+    const refMeRes = await apiRequest("/api/auth/me", {
+      cookie: refLogin.cookie,
+    });
+    expect(refMeRes.status).toBe(200);
+    const refMe = (await refMeRes.json()) as AuthUser;
+    expect(refMe.assignedPitch).toEqual({ id: pitchId, name: "Pitch 1" });
+
+    // 1) Disabling Referee auto-clears pitches.referee_user_id in the same batch
+    const disableRes = await apiRequest(`/api/admin/users/${refUser.id}`, {
+      method: "PATCH",
+      cookie: superSession.cookie,
+      body: { isActive: false },
+    });
+    expect(disableRes.status).toBe(200);
+    const disabledBody = (await disableRes.json()) as { user: AdminUser };
+    expect(disabledBody.user.isActive).toBe(false);
+    expect(disabledBody.user.assignedPitch).toBeNull();
+
+    const pitchAfterDisable = await env.DB.prepare(
+      "SELECT referee_user_id, version FROM pitches WHERE id = ?",
+    )
+      .bind(pitchId)
+      .first<{ referee_user_id: string | null; version: number }>();
+    expect(pitchAfterDisable).toEqual({ referee_user_id: null, version: 2 });
+
+    const clearAudit = await env.DB.prepare(
+      "SELECT action, entity_type, entity_id FROM audit_logs WHERE entity_id = ? AND action = 'PITCH_REFEREE_CLEAR'",
+    )
+      .bind(pitchId)
+      .first<{ action: string; entity_type: string; entity_id: string }>();
+    expect(clearAudit).toEqual({
+      action: "PITCH_REFEREE_CLEAR",
+      entity_type: "pitch",
+      entity_id: pitchId,
+    });
+
+    // 2) Re-enable, re-assign pitch, then change role away from score_admin -> auto-clears pitch
+    await apiRequest(`/api/admin/users/${refUser.id}`, {
+      method: "PATCH",
+      cookie: superSession.cookie,
+      body: { isActive: true },
+    });
+    await env.DB.prepare(
+      "UPDATE pitches SET referee_user_id = ?, version = version + 1 WHERE id = ?",
+    )
+      .bind(refUser.id, pitchId)
+      .run();
+
+    const roleChangeRes = await apiRequest(`/api/admin/users/${refUser.id}`, {
+      method: "PATCH",
+      cookie: superSession.cookie,
+      body: { role: "team_admin" },
+    });
+    expect(roleChangeRes.status).toBe(200);
+    const roleChangedBody = (await roleChangeRes.json()) as {
+      user: AdminUser;
+    };
+    expect(roleChangedBody.user.role).toBe("team_admin");
+    expect(roleChangedBody.user.assignedPitch).toBeNull();
+
+    const pitchAfterRoleChange = await env.DB.prepare(
+      "SELECT referee_user_id, version FROM pitches WHERE id = ?",
+    )
+      .bind(pitchId)
+      .first<{ referee_user_id: string | null; version: number }>();
+    expect(pitchAfterRoleChange).toEqual({
+      referee_user_id: null,
+      version: 4,
+    });
   });
 });
