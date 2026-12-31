@@ -240,6 +240,10 @@ Execute these phases in order. Do not advance to the next phase until all accept
 - [ ] **Done when:** All unit and `auth-rbac` integration tests pass.
 
 ### Phase C — Pitches API, Match Lifecycle APIs, Public Snapshot & Sheets Mirror
+- [ ] Resolve Phase A shared-module review follow-ups before wiring Pitch/Lifecycle APIs:
+  - **Fail-closed pitch ownership (`src/shared/bracket.ts`):** Update `checkActorPitchPermission` so when `actorRole === "score_admin"` and `!state.pitches`, it fails closed with `403 NOT_ASSIGNED_TO_PITCH` instead of skipping the ownership check.
+  - **Clear `startedByUserId` on Undo & Cascade Reset (`src/shared/bracket.ts` & D1 batch):** Explicitly set `startedByUserId: null` in `planScoreUndo` and `planCascadeReset` (and `started_by_user_id = NULL` in D1 updates) alongside `startedAt: null` and `pausedAt: null`.
+  - **Backup v2 active-match validation (`src/shared/schemas.ts`):** Extend `tournamentBackupSchema.superRefine` to also reject backups containing two `in_progress` matches on the same `pitchId` or same `startedByUserId` (returning `400` cleanly before hitting D1 partial unique indexes).
 - [ ] Implement `src/worker/routes/pitches.ts` and mount at `/api/pitches` in `src/worker/index.ts` (`GET /api/pitches`, `POST /api/pitches`, `PATCH /api/pitches/:id`, `DELETE /api/pitches/:id`, `PUT /api/pitches/:id/referee`, `PUT /api/pitches/matches/:matchId`), with strict RBAC, atomic `DB.batch()`, audit logging, and post-commit `publishAfterCommit`.
 - [ ] Update `src/worker/routes/scores.ts` to implement `/start`, `/pause`, `/resume`, `/live-score`, `/end`, completed-only `PUT /matches/:id` amend, and `DELETE /matches/:id/score` undo — enforcing 1-to-1 pitch ownership for `score_admin`, Super Admin override, `Idempotency-Key` replay, optimistic locking, and mapping SQLite partial unique index violations (`idx_matches_one_active_per_pitch`, `idx_matches_one_active_per_referee`) to clean `409 PITCH_BUSY` / `409 REFEREE_BUSY` responses.
 - [ ] Update `src/worker/db/tournament.ts`, `src/worker/routes/public.ts`, `src/worker/routes/admin.ts`, and `scripts/google-sheets-sync.gs`:
