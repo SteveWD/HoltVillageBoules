@@ -283,12 +283,12 @@ Execute these phases in order. Do not advance to the next phase until all accept
   - **`Start Match` network-drop `Idempotency-Key` reuse & 409 dialog labels (`src/client/components/ScoreAdminPanel.tsx`):** Cache the generated `Idempotency-Key` per `${match.id}:${match.version}` in a `useRef<Map<string, string>>` until `startMatchRequest` succeeds so retries after a dropped mobile signal safely replay `200` instead of hitting `409`; also render explicit `"Pause Match"` / `"Resume Match"` labels in the 409 conflict dialog's "Your Entry" card.
 
 ### Phase E — End-to-End Verification, Documentation & Release Readiness
-- [ ] Update `tests/e2e/tournament-flow.spec.ts` to verify all 17 storymap stories end-to-end across Public, Referee, and Super Admin browser contexts (plus mobile `375×812`):
+- [x] Update `tests/e2e/tournament-flow.spec.ts` to verify all 17 storymap stories end-to-end across Public, Referee, and Super Admin browser contexts (plus mobile `375×812`):
   - `SA-001..006`: Super Admin creates Referee with unique username, creates/renames Pitches, assigns 1-to-1 Referee to Pitch (verifies assigned Referee disappears from other pitches' dropdowns), assigns Pitch to Match, verifies Pitch locks once Referee starts the match, adds Teams.
   - `RE-001..006`: Referee logs in by **username**, sees `@username` + assigned pitch + "My Matches", starts Match 1 (verifies cannot start Match 2 while Match 1 is `in_progress`), updates live tied score `6–6` (visible live to Public tab without advancing winner), pauses Match 1 (visible live as `PAUSED` to Public tab), resumes, ends Match 1 with `13–7` (winner advances live), amends ended match score to `13–8` and re-ends, and tests `409` conflict + downstream undo guard.
   - `ST-001..005`: Unauthenticated Public mobile & desktop tabs verify bracket loads without login, team search highlights matches & shows empty state for unknown names, **"Next Match"** + **Pitch** are clearly highlighted, and selecting a team highlights its **full potential route to the Final** in Bracket View.
-- [ ] Update `README.md` (Referee terminology, username/email login, Pitch & Referee setup workflow, updated `0003` migration note).
-- [ ] **Done when:** `npm run check` (`tsc --noEmit && npm run test && npm run build && npm run test:e2e`) exits `0` with all suites green.
+- [x] Update `README.md` (Referee terminology, username/email login, Pitch & Referee setup workflow, updated `0003` migration note).
+- [x] **Done when:** `npm run check` (`tsc --noEmit && npm run test && npm run build && npm run test:e2e`) exits `0` with all suites green.
 
 ---
 

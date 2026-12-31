@@ -1,18 +1,25 @@
 # Holt Village Boules Tournament
 
-Publicly viewable **64-team single-elimination knockout** web application with role-separated administration (**Team Admins**, **Score Admins**, and **Super Admin**), engineered for always-on tournament-day availability on the **Cloudflare Free Tier ($0/year)**.
+Publicly viewable **64-team single-elimination knockout** web application with role-separated administration (**Team Admins**, **Referees**, and **Super Admin**), pitch scheduling, and live point-by-point match tracking — engineered for always-on tournament-day availability on the **Cloudflare Free Tier ($0/year)**.
 
 ---
 
 ## Architecture Overview
 
-- **Frontend:** React 19 + TypeScript + Vite + Tailwind CSS SPA (outdoor high-contrast palette, mobile-first Round View, interactive 64-team Knockout Bracket Tree with path highlighting, `localStorage` offline cache, and minimal app-shell Service Worker).
+- **Frontend:** React 19 + TypeScript + Vite + Tailwind CSS SPA:
+  - Outdoor high-contrast mobile-first **Round View** and interactive **64-team Knockout Bracket Tree**.
+  - Instant team search with highlighted **"Next Match"** card (match ID, round, opponent, live status, and assigned **Pitch**) and **full projected route to the Final (`R6-M01`)**.
+  - Real-time `● LIVE` and `⏸ PAUSED` match badges, `localStorage` offline cache (`hvb_snapshot_v2`), and minimal app-shell Service Worker.
 - **Backend:** Hono API on **Cloudflare Workers** (served alongside Static Assets via `wrangler.jsonc` with `run_worker_first: ["/api/*"]`).
+- **Role-Separated Administration & Match Lifecycle:**
+  - **Super Admin:** Manages accounts (email + unique `@username`), creates/renames/deletes **Pitches**, assigns **Referees** to pitches (strict **1-to-1** ownership), assigns pitches to matches (auto-locked once started), manages tournament lock/name, audit logs, emergency cascade resets, and v2 JSON backups.
+  - **Team Admin:** Manages the 64-slot draw (add/edit/rename/remove teams, swap slots, BYE auto-advance) with private contact notes never exposed publicly.
+  - **Referee (`score_admin`):** Signs in via **username or email**, sees **"Your Assigned Pitch"** and defaults to **"My Matches"**, and runs the full match lifecycle (**Start Match** → **Live Score** with ties allowed → **Pause / Resume** → **End Match & Advance Winner** → **Amend Final Score / Undo**). Enforces max 1 `in_progress` match per pitch and per Referee at both app and D1 partial-unique-index levels.
 - **Storage & Live Sync:**
-  - **Cloudflare D1:** Authoritative SQLite database (`tournaments`, `teams`, `matches`, `users`, `sessions`, `audit_logs`, `idempotency_keys`, `login_attempts`) with atomic optimistic-locking batches and 7-day Time Travel recovery.
+  - **Cloudflare D1:** Authoritative SQLite database (`tournaments`, `pitches`, `teams`, `matches`, `users`, `sessions`, `audit_logs`, `idempotency_keys`, `login_attempts`) migrated through `0003_pitches_referees_match_lifecycle.sql`, with atomic optimistic-locking batches and 7-day Time Travel recovery.
   - **Cloudflare Durable Objects (`TournamentHub`):** Strongly consistent SQLite-backed snapshot cache and Hibernatable WebSocket broadcaster (`ping` → `pong` auto-response for zero idle cost).
-  - **Cloudflare KV (`SNAPSHOT_KV`):** Single-key (`snapshot:latest`) disaster-recovery fallback (`DO → D1 → KV`).
-  - **Google Sheets Live Mirror (Optional, Free):** Instant webhook push + 1-minute `If-None-Match` safety-net pull with a 1-click offline takeover tab (`Continue_Offline`).
+  - **Cloudflare KV (`SNAPSHOT_KV`):** Single-key (`snapshot:latest`) disaster-recovery fallback (`DO → D1 → KV`). High-frequency `SCORE_LIVE_UPDATE` mutations skip KV writes (`skipKv: true`) while staying 100% real-time via D1, Durable Object, and WebSockets — keeping tournament-day KV writes well below the Free Tier's 1,000 writes/day limit.
+  - **Google Sheets Live Mirror (Optional, Free):** Instant webhook push + 1-minute `If-None-Match` safety-net pull with a `Pitch` column and 1-click offline takeover tab (`Continue_Offline`).
 
 ---
 
@@ -44,7 +51,7 @@ npm run db:migrate:local
 npm run seed:admin -- --execute-local
 ```
 
-`seed:admin` prompts for the initial Super Admin email, display name, and password (`>= 10` characters), reads `PASSWORD_PEPPER` from `.dev.vars` automatically, seeds the 63-match knockout skeleton and `super_admin` user, and deletes the temporary SQL file afterward.
+Applies `0001_initial_schema.sql`, `0002_login_rate_limits.sql`, and `0003_pitches_referees_match_lifecycle.sql`. `seed:admin` prompts for the initial Super Admin email, username (defaulted from email or passed via `--username`), display name, and password (`>= 10` characters), reads `PASSWORD_PEPPER` from `.dev.vars` automatically, seeds the 63-match knockout skeleton and `super_admin` user, and deletes the temporary SQL file afterward.
 
 ### 4. Start the Local Dev Server
 
@@ -53,8 +60,18 @@ npm run dev
 ```
 
 - Public live draw: `http://localhost:5173/`
-- Admin portal: `http://localhost:5173/admin`
+- Admin & Referee portal (sign in with email or username): `http://localhost:5173/admin`
 - Deep health check: `http://localhost:5173/api/health`
+
+---
+
+## Tournament-Day Setup Workflow
+
+1. **Super Admin** signs in at `/admin` (email or username) and creates **Pitches** (e.g. `Pitch 1`, `Pitch 2`, …).
+2. **Super Admin** creates **Referee** accounts (unique `@username`, email, display name, temporary password) and assigns each Referee **1-to-1** to a pitch.
+3. **Team Admins** (or Super Admin) populate the 64 bracket slots and mark any `BYE` slots.
+4. **Super Admin** assigns pitches to matches (visible live to all players; automatically locks once a Referee starts the match).
+5. **Referees** sign in by `@username`, view **My Matches**, tap **Start Match**, record live scores as ends are played (ties like `6–6` broadcast live immediately), **Pause / Resume** if needed, and tap **End Match & Advance Winner** when finished.
 
 ---
 
@@ -94,7 +111,7 @@ Use **Cloudflare Workers Builds** (not legacy Cloudflare Pages, because Durable 
    - **Project name:** `holt-village-boules` *(must match `name` in `wrangler.jsonc`)*
    - **Production branch:** `main`
    - **Build command:** `npm run build`
-   - **Deploy command:** `npm run deploy:production` *(applies remote D1 migrations and deploys Worker + Static Assets + Durable Object atomically)*
+   - **Deploy command:** `npm run deploy:production` *(applies remote D1 migrations including `0003` and deploys Worker + Static Assets + Durable Object atomically)*
    - **Preview command:** *(leave blank so non-production branches never migrate production D1)*
 3. Prefer **manual deployments** (trigger via the Cloudflare Dashboard or run `npm run build && npm run deploy:production` locally) so pushes before/during tournament day never unexpectedly modify the live site.
 
@@ -114,7 +131,7 @@ Under **Worker → Settings → Variables and Secrets** (or via `npx wrangler se
 npm run seed:admin -- --execute-remote
 ```
 
-Enter the Super Admin email, display name, password (`>= 10` characters), and the exact `PASSWORD_PEPPER` configured above.
+Enter the Super Admin email, username, display name, password (`>= 10` characters), and the exact `PASSWORD_PEPPER` configured above.
 
 ---
 
@@ -124,7 +141,7 @@ If Cloudflare is ever completely unreachable on tournament day, the Google Sheet
 
 1. Create a Google Sheet and open **Extensions → Apps Script**.
 2. Paste [scripts/google-sheets-sync.gs](scripts/google-sheets-sync.gs) into `Code.gs` and save.
-3. Run `setupTabs()` once to create `Status`, `Teams`, `Matches`, and `Continue_Offline`.
+3. Run `setupTabs()` once to create (or auto-upgrade to v2 with the `Pitch` column) `Status`, `Teams`, `Matches`, and `Continue_Offline`.
 4. In **Project Settings → Script Properties**, add:
    - `CLOUDFLARE_BASE_URL` (e.g., `https://holt-village-boules.<your-subdomain>.workers.dev`)
    - `SHEETS_SYNC_SECRET` (same value as the Wrangler secret)
@@ -145,4 +162,4 @@ If Cloudflare is ever completely unreachable on tournament day, the Google Sheet
   npx wrangler d1 time-travel restore holt-village-boules-db --timestamp=<ISO_8601_UTC>
   ```
 - **Application-level JSON backup & restore:**
-  - Super Admins can export (`GET /api/admin/backup/export`) and atomically restore (`POST /api/admin/backup/restore`) complete tournament snapshots directly from the **Super Admin** tab in `/admin`.
+  - Super Admins can export (`GET /api/admin/backup/export`, v2 with pitches & match lifecycle) and atomically restore (`POST /api/admin/backup/restore`, supports both v2 and legacy v1 backups) directly from the **Super Admin** tab in `/admin`.
